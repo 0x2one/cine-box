@@ -1089,9 +1089,11 @@ export function createVideoCollector(options: {
       if (!matches(item)) continue
       queue.splice(index, 1)
       const id = progressId(item.siteId, item.mode, item.fetchRange)
-      // 检索取消后仍然可以「继续采集」（关键词还挂在进度上），所以停在 paused 而不是 idle
+      // 检索取消后仍然可以「继续采集」（关键词还挂在进度上），所以停在 paused 而不是 idle；
+      // 用户主动取消的不算「被退出打断」，启动后继续不会把它捡起来
       const progress = store.updateProgress(id, {
-        status: item.mode === 'search' ? 'paused' : 'idle'
+        status: item.mode === 'search' ? 'paused' : 'idle',
+        interrupted: false
       })
       emit(progress)
       log('warn', item, '已取消排队中的采集')
@@ -1117,13 +1119,14 @@ export function createVideoCollector(options: {
   }
 
   async function cancelAll(): Promise<void> {
+    // 清空缓存前取消：这是程序自己的动作，不算「被退出打断」，别让下次启动又自动跑起来
     for (const entry of active.values()) {
       entry.task.cancelled = true
       entry.task.controller.abort()
       const item = entry.task.item
       const progress = store.getProgress(progressId(item.siteId, item.mode, item.fetchRange))
       if (progress && (progress.status === 'running' || progress.status === 'replacing')) {
-        store.updateProgress(progress.id, { status: 'paused' })
+        store.updateProgress(progress.id, { status: 'paused', interrupted: false })
       }
     }
     for (const item of queue) {
@@ -1131,7 +1134,10 @@ export function createVideoCollector(options: {
       const progress = store.getProgress(id)
       if (progress && progress.status === 'queued') {
         // 检索取消后保留关键词，按暂停处理，进度里可以直接继续
-        store.updateProgress(id, { status: item.mode === 'search' ? 'paused' : 'idle' })
+        store.updateProgress(id, {
+          status: item.mode === 'search' ? 'paused' : 'idle',
+          interrupted: false
+        })
       }
     }
     queue.length = 0
@@ -1144,13 +1150,15 @@ export function createVideoCollector(options: {
 
   function shutdown(): void {
     disposed = true
+    // 应用退出：跑了一半的排过队的都标成「被退出打断」，启用「启动后继续」的定时计划
+    // 下次启动会按这个标记接着采（进度 / 断点都在库里，prepareTask 不清零）
     for (const entry of active.values()) {
       entry.task.cancelled = true
       entry.task.controller.abort()
       const item = entry.task.item
       const progress = store.getProgress(progressId(item.siteId, item.mode, item.fetchRange))
       if (progress && (progress.status === 'running' || progress.status === 'replacing')) {
-        store.updateProgress(progress.id, { status: 'paused' })
+        store.updateProgress(progress.id, { status: 'paused', interrupted: true })
       }
     }
     for (const item of queue) {
@@ -1158,7 +1166,10 @@ export function createVideoCollector(options: {
       const progress = store.getProgress(id)
       if (progress && progress.status === 'queued') {
         // 检索取消后保留关键词，按暂停处理，进度里可以直接继续
-        store.updateProgress(id, { status: item.mode === 'search' ? 'paused' : 'idle' })
+        store.updateProgress(id, {
+          status: item.mode === 'search' ? 'paused' : 'idle',
+          interrupted: true
+        })
       }
     }
     queue.length = 0

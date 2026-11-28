@@ -163,13 +163,26 @@ function OverviewPanel({
     [data]
   )
 
-  const upcoming = useMemo(
-    () =>
-      (data?.schedules ?? [])
-        .filter((schedule) => schedule.enabled && schedule.nextRunAt)
-        .sort((left, right) => left.nextRunAt.localeCompare(right.nextRunAt)),
+  const enabledSchedules = useMemo(
+    () => (data?.schedules ?? []).filter((schedule) => schedule.enabled),
     [data]
   )
+
+  const upcoming = useMemo(
+    () =>
+      enabledSchedules
+        .filter((schedule) => schedule.timing !== 'startup' && schedule.nextRunAt)
+        .sort((left, right) => left.nextRunAt.localeCompare(right.nextRunAt)),
+    [enabledSchedules]
+  )
+
+  /** 定时计划列表：有时间的按时间排，「软件启动后」没有时间点，统一排在后面 */
+  const scheduleRows = useMemo(
+    () => [...upcoming, ...enabledSchedules.filter((schedule) => schedule.timing === 'startup')],
+    [enabledSchedules, upcoming]
+  )
+
+  const startupScheduled = enabledSchedules.some((schedule) => schedule.timing === 'startup')
 
   const issues = useMemo(() => (data?.logs ?? []).filter((log) => log.level !== 'info'), [data])
   const errorCount = issues.filter((log) => log.level === 'error').length
@@ -281,15 +294,17 @@ function OverviewPanel({
                 <RightOutlined className="overview-card-go" />
               </span>
               <strong className="overview-value">
-                {upcoming.length}
+                {enabledSchedules.length}
                 <small>个启用</small>
               </strong>
               <span className="overview-hint">
                 {nextSchedule
                   ? `下次 ${formatUpcoming(nextSchedule.nextRunAt)}`
-                  : data.schedules.length === 0
-                    ? '还没有定时计划'
-                    : `共 ${data.schedules.length} 个计划 · 均未启用`}
+                  : startupScheduled
+                    ? '启动应用时采集'
+                    : data.schedules.length === 0
+                      ? '还没有定时计划'
+                      : `共 ${data.schedules.length} 个计划 · 均未启用`}
               </span>
             </button>
 
@@ -370,24 +385,24 @@ function OverviewPanel({
               <header className="overview-block-head">
                 <span className="overview-block-title">定时计划</span>
                 <span className="overview-block-count">
-                  {upcoming.length > 0 ? `${upcoming.length} 个待执行` : '暂无待执行'}
+                  {scheduleRows.length > 0 ? `${scheduleRows.length} 个已启用` : '暂无计划'}
                 </span>
                 <Button type="link" size="small" onClick={() => onNavigate('collect')}>
                   管理
                 </Button>
               </header>
-              {upcoming.length === 0 ? (
+              {scheduleRows.length === 0 ? (
                 <div className="overview-empty">
                   <span className="overview-empty-title">
                     {data.schedules.length === 0 ? '还没有定时计划' : '所有定时计划都已停用'}
                   </span>
                   <span className="overview-empty-hint">
-                    在「采集」里可以按每天固定时间或时间间隔自动采集
+                    在「采集」里可以按每天固定时间、时间间隔或软件启动后自动采集
                   </span>
                 </div>
               ) : (
                 <div className="overview-rows">
-                  {upcoming.slice(0, 4).map((schedule, index) => (
+                  {scheduleRows.slice(0, 4).map((schedule, index) => (
                     <article className="overview-row" key={schedule.siteId}>
                       <div className="overview-row-main">
                         <span
@@ -405,7 +420,9 @@ function OverviewPanel({
                             index === 0 ? ' is-next' : ''
                           }`}
                         >
-                          {formatUpcoming(schedule.nextRunAt)}
+                          {schedule.timing === 'startup'
+                            ? '启动时'
+                            : formatUpcoming(schedule.nextRunAt)}
                         </span>
                       </div>
                     </article>

@@ -250,7 +250,7 @@ export function registerCollectTools(server: McpServer, invoke: McpInvoke): void
     {
       title: '创建 / 更新定时计划',
       description:
-        '为站点创建或更新定时采集计划。timing=interval 用 intervalMinutes，timing=daily 用 dailyTime（HH:mm）；每个站点一条计划。',
+        '为站点创建或更新定时采集计划。timing=interval 用 intervalMinutes，timing=daily 用 dailyTime（HH:mm），timing=startup 表示当天第一次启动应用时采集（每个自然日最多一次）；每个站点一条计划。resumeOnStartup 控制应用启动时是否继续上次没跑完的采集（默认 true）。',
       inputSchema: z.object({
         siteId: siteIdSchema,
         enabled: z.boolean().default(true).describe('是否启用计划'),
@@ -268,7 +268,11 @@ export function registerCollectTools(server: McpServer, invoke: McpInvoke): void
           .describe('每天运行时间 HH:mm（timing=daily 时使用，默认 08:00）'),
         mode: scheduleModeSchema.default('incremental'),
         fetchRange: fetchRangeSchema.default('all'),
-        cacheDetail: z.boolean().optional().describe('是否同时抓取详情缓存（默认 true）')
+        cacheDetail: z.boolean().optional().describe('是否同时抓取详情缓存（默认 true）'),
+        resumeOnStartup: z
+          .boolean()
+          .optional()
+          .describe('应用启动时继续上次被退出打断的采集（默认 true，省略时保持原设置）')
       }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true }
     },
@@ -289,6 +293,7 @@ export function registerCollectTools(server: McpServer, invoke: McpInvoke): void
           fetchRange: args.fetchRange,
           cacheDetail: args.cacheDetail ?? true
         }
+        if (args.resumeOnStartup !== undefined) input.resumeOnStartup = args.resumeOnStartup
         return callTool(invoke, MCP_CHANNELS.schedulesSave, input)
       })
   )

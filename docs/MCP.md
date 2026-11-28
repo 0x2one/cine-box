@@ -170,7 +170,7 @@ id 说明：站点 / 分类 / 在线分类 / 下载记录 id 是 32 位十六进
 | `collect_set_concurrency` | 采集并发        | `value`（1–4）                                                                                      |
 | `collect_clear_progress`  | 清空进度        | 无；有任务在跑 / 排队时返回 `BUSY`                                                                  |
 | `collect_schedule_list`   | 定时计划列表    | 无                                                                                                  |
-| `collect_schedule_save`   | 创建 / 更新定时 | `siteId`、`timing`、`intervalMinutes` / `dailyTime`、`mode`、`fetchRange`、`enabled`、`cacheDetail` |
+| `collect_schedule_save`   | 创建 / 更新定时 | `siteId`、`timing`（interval / daily / startup）、`intervalMinutes` / `dailyTime`、`mode`、`fetchRange`、`enabled`、`cacheDetail`、`resumeOnStartup` |
 | `collect_schedule_remove` | 删除定时        | `siteId`                                                                                            |
 
 ### 视频

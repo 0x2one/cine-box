@@ -71,6 +71,8 @@ export interface ProgressPatch {
   error?: string
   startedAt?: string
   finishedAt?: string
+  /** 标记 / 清掉「被应用退出打断」：启动后继续只认这一位 */
+  interrupted?: boolean
 }
 
 export interface StaleSource {
@@ -214,6 +216,8 @@ export interface VideoCacheStore {
   }) => VideoCollectProgress
   updateProgress: (id: string, patch: ProgressPatch) => VideoCollectProgress | null
   resetInterrupted: () => void
+  /** 被应用退出 / 崩溃打断、还能接着采的进度（启动后继续用） */
+  listInterruptedProgress: (siteId?: string) => VideoCollectProgress[]
   /* ── 检索（search 模式）的关键词队列：同一站点一条进度、多个 wd ── */
   /** 追加关键词：已存在的（去重键相同）重置为 pending 并清空计数，即「重新初始化状态」 */
   addSearchWords: (siteId: string, words: string[]) => { added: number; total: number }
@@ -361,6 +365,8 @@ CREATE TABLE IF NOT EXISTS collect_progress (
   started_at TEXT NOT NULL DEFAULT '',
   finished_at TEXT NOT NULL DEFAULT '',
   updated_at TEXT NOT NULL,
+  -- 上次是被应用退出 / 崩溃打断的：启用「启动后继续」的定时计划会在下次启动时接着采
+  interrupted INTEGER NOT NULL DEFAULT 0,
   UNIQUE (site_id, mode, fetch_range)
 );
 CREATE INDEX IF NOT EXISTS idx_collect_progress_site
@@ -448,7 +454,8 @@ function rowToProgress(row: Record<string, unknown> | undefined): VideoCollectPr
     error: text(row.error),
     startedAt: text(row.started_at),
     finishedAt: text(row.finished_at),
-    updatedAt: text(row.updated_at)
+    updatedAt: text(row.updated_at),
+    interrupted: num(row.interrupted) !== 0
   }
 }
 
@@ -910,6 +917,7 @@ CREATE TABLE collect_progress_next (
   started_at TEXT NOT NULL DEFAULT '',
   finished_at TEXT NOT NULL DEFAULT '',
   updated_at TEXT NOT NULL,
+  interrupted INTEGER NOT NULL DEFAULT 0,
   UNIQUE (site_id, mode, fetch_range)
 )`)
       tx.exec(`
@@ -962,6 +970,17 @@ FROM collect_progress`)
     )
     if (!videoColumns.has('adult')) {
       connection.exec('ALTER TABLE videos ADD COLUMN adult INTEGER NOT NULL DEFAULT 0')
+    }
+    // 采集进度的「被应用退出打断」标记：老库补上，已存在的行按 0 处理（不会被启动流程自动重跑）
+    const progressColumns = new Set(
+      (
+        connection.prepare('PRAGMA table_info(collect_progress)').all() as Record<string, unknown>[]
+      ).map((row) => text(row.name))
+    )
+    if (!progressColumns.has('interrupted')) {
+      connection.exec(
+        'ALTER TABLE collect_progress ADD COLUMN interrupted INTEGER NOT NULL DEFAULT 0'
+      )
     }
     connection.exec('PRAGMA user_version = 1')
   }
@@ -2353,11 +2372,17 @@ FROM collect_progress`)
       connection
         .prepare(
           `UPDATE collect_progress SET status = 'queued', error = '', finished_at = '',
+             interrupted = 0,
              page_size = CASE WHEN ? > 0 THEN ? ELSE page_size END, updated_at = ?
            WHERE id = ?`
         )
         .run(pageSize, pageSize, now, id)
-    } else if (input.restart || existing.status === 'done' || existing.status === 'idle') {
+    } else if (
+      input.restart ||
+      existing.status === 'done' ||
+      // idle 正常等于「还没开始」，要重置；但被应用退出打断的 idle 是「排过队、还没跑」，接着采
+      (existing.status === 'idle' && !existing.interrupted)
+    ) {
       // 重新采集：检索模式连关键词状态一起重置，全部重新检索
       if (isSearch) resetSearchWords(input.siteId)
       connection
@@ -2365,7 +2390,7 @@ FROM collect_progress`)
           `UPDATE collect_progress SET
              status = 'queued', page = 0, page_count = 0, record_count = 0, page_size = ?,
              fetched = 0, inserted = 0, updated = 0, failed = 0, deleted = 0,
-             error = '', started_at = ?, finished_at = '', updated_at = ?
+             error = '', interrupted = 0, started_at = ?, finished_at = '', updated_at = ?
            WHERE id = ?`
         )
         .run(pageSize, now, now, id)
@@ -2374,6 +2399,7 @@ FROM collect_progress`)
       connection
         .prepare(
           `UPDATE collect_progress SET status = 'queued', error = '', finished_at = '',
+             interrupted = 0,
              page_size = CASE WHEN ? > 0 THEN ? ELSE page_size END, updated_at = ?
            WHERE id = ?`
         )
@@ -2398,6 +2424,9 @@ FROM collect_progress`)
     set('error', patch.error)
     set('started_at', patch.startedAt)
     set('finished_at', patch.finishedAt)
+    if (patch.interrupted !== undefined) {
+      set('interrupted', patch.interrupted ? 1 : 0)
+    }
     if (patch.fetchedDelta) {
       assignments.push('fetched = fetched + ?')
       values.push(patch.fetchedDelta)
@@ -2430,14 +2459,18 @@ FROM collect_progress`)
   function resetInterrupted(): void {
     const connection = database()
     const now = new Date().toISOString()
+    // 上次退出时还在排队 / 没跑完的任务：标成「被退出打断」，启用「启动后继续」的
+    // 定时计划会在下次启动时按它接着采；状态本身仍然回到 idle / paused，
+    // 没开「启动后继续」的用户看到的就是「未采集 / 已暂停」，不至于停在一个假运行态。
     connection
       .prepare(
-        "UPDATE collect_progress SET status = 'idle', updated_at = ? WHERE status = 'queued'"
+        "UPDATE collect_progress SET status = 'idle', interrupted = 1, updated_at = ? WHERE status = 'queued'"
       )
       .run(now)
     connection
       .prepare(
         `UPDATE collect_progress SET status = 'paused',
+           interrupted = 1,
            error = CASE WHEN error = '' THEN 'INTERRUPTED' ELSE error END,
            updated_at = ?
          WHERE status = 'running'`
@@ -2449,6 +2482,42 @@ FROM collect_progress`)
         "UPDATE collect_search_words SET status = 'pending', updated_at = ? WHERE status = 'running'"
       )
       .run(now)
+  }
+
+  /**
+   * 被应用退出 / 崩溃打断、还能接着采的进度。
+   * 只认 interrupted = 1（用户手动暂停 / 取消的不算），并且状态必须是 paused / idle：
+   * 已经完成或出错停在 error 的不该被启动流程自动重跑。
+   * 检索行只带还没跑完的词；词都跑完了就整行不返回，别让启动流程反复捡起来。
+   */
+  function listInterruptedProgress(siteId?: string): VideoCollectProgress[] {
+    const connection = database()
+    const rows = (
+      siteId
+        ? connection
+            .prepare(
+              `SELECT * FROM collect_progress
+               WHERE site_id = ? AND interrupted = 1 AND status IN ('paused', 'idle')
+               ORDER BY updated_at DESC`
+            )
+            .all(siteId)
+        : connection
+            .prepare(
+              `SELECT * FROM collect_progress
+               WHERE interrupted = 1 AND status IN ('paused', 'idle')
+               ORDER BY updated_at DESC`
+            )
+            .all()
+    ) as Record<string, unknown>[]
+    return rows
+      .map((row) => rowToProgress(row))
+      .filter((row): row is VideoCollectProgress => row !== null)
+      .map((row) =>
+        row.mode === 'search'
+          ? { ...row, words: listSearchWords(row.siteId).filter((word) => word.status !== 'done') }
+          : row
+      )
+      .filter((row) => row.mode !== 'search' || (row.words?.length ?? 0) > 0)
   }
 
   function getVideoDetail(videoId: number): VideoDetail | null {
@@ -2743,6 +2812,7 @@ FROM collect_progress`)
     prepareTask,
     updateProgress,
     resetInterrupted,
+    listInterruptedProgress,
     addSearchWords,
     listSearchWords,
     listPendingSearchWords,

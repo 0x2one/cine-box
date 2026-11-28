@@ -183,7 +183,9 @@ const scheduler = createCollectScheduler({
   collector,
   logs: collectLogs,
   // 禁用的站点不跑定时采集：照常推进 next_run_at，只补一条日志
-  isSiteDisabled: (siteId) => siteStore.list().some((site) => site.id === siteId && site.disabled)
+  isSiteDisabled: (siteId) => siteStore.list().some((site) => site.id === siteId && site.disabled),
+  // 启动时继续上次被退出打断的采集（只对开了「启动后继续」的计划生效）
+  interruptedTasks: (siteId) => (videoCacheReady ? videoStore.listInterruptedProgress(siteId) : [])
 })
 // 首页配置（海报叠层 + 分类推荐）与自定义图片：userData/Data/Home
 const homeStore = createHomeStore(join(app.getPath('userData'), 'Data', 'Home'))

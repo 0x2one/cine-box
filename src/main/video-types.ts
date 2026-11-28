@@ -53,12 +53,20 @@ export interface VideoCollectProgress {
   startedAt: string
   finishedAt: string
   updatedAt: string
+  /**
+   * 上次是被应用退出 / 崩溃打断的（不是用户手动暂停）。
+   * 启用「启动后继续」的定时计划会在下次启动时按它自动接着采。
+   */
+  interrupted: boolean
   /** 只有 mode = search 的行才带：这条进度绑定的关键词（去重后按最近改动排序） */
   words?: CollectSearchWord[]
 }
 
-/** 定时方式：按间隔，或每天固定时间点 */
-export type ScheduleTiming = 'interval' | 'daily'
+/**
+ * 定时方式：按间隔、每天固定时间点，或「当天第一次启动应用时」。
+ * startup 不占用 nextRunAt（它没有时间点），由应用启动流程触发，每个自然日最多一次。
+ */
+export type ScheduleTiming = 'interval' | 'daily' | 'startup'
 
 export interface VideoSchedule {
   siteId: string
@@ -71,6 +79,8 @@ export interface VideoSchedule {
   enabled: boolean
   /** 采集时是否顺带生成详情缓存 */
   cacheDetail: boolean
+  /** 应用启动时，继续上次被退出打断的采集（只对本站点生效） */
+  resumeOnStartup: boolean
   /** 保存计划时探测到的真实每页条数；0 = 未知，采集时按默认 100 */
   pageSize: number
   nextRunAt: string
@@ -88,6 +98,8 @@ export interface VideoScheduleInput {
   mode: ScheduleMode
   fetchRange: FetchRange
   cacheDetail?: boolean
+  /** 省略时保持计划原来的设置（新计划默认开） */
+  resumeOnStartup?: boolean
   /** 探测结果由主进程写入，渲染层不传 */
   pageSize?: number
 }

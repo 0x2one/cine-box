@@ -164,5 +164,7 @@ export const scheduleModeSchema = z
   .enum(['incremental', 'full'])
   .describe('定时采集模式（不支持检索）')
 export const scheduleTimingSchema = z
-  .enum(['interval', 'daily'])
-  .describe('定时方式：interval 按间隔 / daily 每天固定时间')
+  .enum(['interval', 'daily', 'startup'])
+  .describe(
+    '定时方式：interval 按间隔 / daily 每天固定时间 / startup 当天第一次启动应用时（每个自然日最多一次）'
+  )

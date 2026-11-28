@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS collect_schedules (
   daily_time TEXT NOT NULL DEFAULT '',
   enabled INTEGER NOT NULL DEFAULT 1,
   cache_detail INTEGER NOT NULL DEFAULT 0,
+  resume_on_startup INTEGER NOT NULL DEFAULT 1,
   page_size INTEGER NOT NULL DEFAULT 0,
   next_run_at TEXT NOT NULL DEFAULT '',
   last_run_at TEXT NOT NULL DEFAULT '',
@@ -52,21 +53,30 @@ CREATE INDEX IF NOT EXISTS idx_collect_schedules_due
 
 const SELECT_ALL = `
 SELECT site_id, mode, fetch_range, timing, interval_minutes, daily_time, enabled, cache_detail,
-       page_size, next_run_at, last_run_at, created_at, updated_at
+       resume_on_startup, page_size, next_run_at, last_run_at, created_at, updated_at
 FROM collect_schedules
 ORDER BY created_at ASC, rowid ASC
 `
+
+/** 定时方式：新库/老库都统一成这三种，未知值按间隔处理 */
+function timingOf(value: unknown): ScheduleTiming {
+  if (value === 'daily') return 'daily'
+  if (value === 'startup') return 'startup'
+  return 'interval'
+}
 
 function rowToSchedule(row: Record<string, unknown>): VideoSchedule {
   return {
     siteId: String(row.site_id ?? ''),
     mode: row.mode === 'full' ? 'full' : 'incremental',
     fetchRange: row.fetch_range === '24h' || row.fetch_range === '48h' ? row.fetch_range : 'all',
-    timing: row.timing === 'daily' ? 'daily' : 'interval',
+    timing: timingOf(row.timing),
     intervalMinutes: Number(row.interval_minutes) || 360,
     dailyTime: String(row.daily_time ?? ''),
     enabled: Number(row.enabled) !== 0,
     cacheDetail: Number(row.cache_detail) !== 0,
+    // 老库补列时默认 1，所以「启动后继续」默认是开的
+    resumeOnStartup: Number(row.resume_on_startup) !== 0,
     pageSize: Number(row.page_size) || 0,
     nextRunAt: String(row.next_run_at ?? ''),
     lastRunAt: String(row.last_run_at ?? ''),
@@ -80,6 +90,7 @@ const LATE_COLUMNS = [
   { name: 'cache_detail', ddl: 'cache_detail INTEGER NOT NULL DEFAULT 0' },
   { name: 'timing', ddl: "timing TEXT NOT NULL DEFAULT 'interval'" },
   { name: 'daily_time', ddl: "daily_time TEXT NOT NULL DEFAULT ''" },
+  { name: 'resume_on_startup', ddl: 'resume_on_startup INTEGER NOT NULL DEFAULT 1' },
   { name: 'page_size', ddl: 'page_size INTEGER NOT NULL DEFAULT 0' }
 ]
 
@@ -118,7 +129,8 @@ export function createCollectScheduleStore(file: string): CollectScheduleStore {
     const row = database()
       .prepare(
         `SELECT site_id, mode, fetch_range, timing, interval_minutes, daily_time, enabled,
-                cache_detail, page_size, next_run_at, last_run_at, created_at, updated_at
+                cache_detail, resume_on_startup, page_size, next_run_at, last_run_at,
+                created_at, updated_at
          FROM collect_schedules WHERE site_id = ?`
       )
       .get(siteId) as Record<string, unknown> | undefined
@@ -138,7 +150,7 @@ export function createCollectScheduleStore(file: string): CollectScheduleStore {
     const fetchRange: FetchRange = input.fetchRange
     // 全量模式只对全量范围有意义，24h/48h 组合直接拒绝
     if (mode === 'full' && fetchRange !== 'all') return { ok: false, error: 'INVALID_INPUT' }
-    const timing: ScheduleTiming = input?.timing === 'daily' ? 'daily' : 'interval'
+    const timing: ScheduleTiming = timingOf(input?.timing)
     const dailyTime = timing === 'daily' ? String(input?.dailyTime ?? '').trim() : ''
     if (timing === 'daily' && !isValidDailyTime(dailyTime)) {
       return { ok: false, error: 'INVALID_INPUT' }
@@ -150,25 +162,31 @@ export function createCollectScheduleStore(file: string): CollectScheduleStore {
     const existing = get(siteId)
 
     const interval = intervalOf(input?.intervalMinutes)
-    // 间隔只在「按时间间隔」时是必填项。选「每天固定时间」时界面会把间隔输入框整个卸载，
-    // 渲染层提交的 intervalMinutes 可能缺失，这时沿用计划原来的间隔（没有就是 6 小时），
-    // 不能因此判成非法输入 —— 否则每天固定时间根本存不下去。
-    if (interval < 5 && timing !== 'daily') return { ok: false, error: 'INVALID_INPUT' }
+    // 间隔只在「按时间间隔」时是必填项。选「每天固定时间」/「软件启动后」时界面会把间隔
+    // 输入框整个卸载，渲染层提交的 intervalMinutes 可能缺失，这时沿用计划原来的间隔
+    // （没有就是 6 小时），不能因此判成非法输入 —— 否则这两种定时方式根本存不下去。
+    if (interval < 5 && timing === 'interval') return { ok: false, error: 'INVALID_INPUT' }
     const intervalMinutes =
       interval >= 5 ? Math.min(interval, 10080) : (existing?.intervalMinutes ?? 360)
 
     const now = new Date().toISOString()
     const enabled = Boolean(input.enabled)
     const cacheDetail = Boolean(input.cacheDetail)
+    // 省略时保持原设置；新计划默认开（启动后继续没跑完的采集）
+    const resumeOnStartup =
+      typeof input?.resumeOnStartup === 'boolean'
+        ? input.resumeOnStartup
+        : (existing?.resumeOnStartup ?? true)
     // 主进程探测后带进来；0 表示未知（探测失败且没有历史值）
     const pageSize = clampPageSize(input.pageSize)
+    // 「软件启动后」没有时间点：next_run_at 留空，定时器不会判它到期，改由启动流程触发
     const next = enabled ? nextRunAt(new Date(), timing, intervalMinutes, dailyTime) : ''
     connection
       .prepare(
         `INSERT INTO collect_schedules
            (site_id, mode, fetch_range, timing, interval_minutes, daily_time, enabled, cache_detail,
-            page_size, next_run_at, last_run_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            resume_on_startup, page_size, next_run_at, last_run_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (site_id) DO UPDATE SET
            mode = excluded.mode,
            fetch_range = excluded.fetch_range,
@@ -177,6 +195,7 @@ export function createCollectScheduleStore(file: string): CollectScheduleStore {
            daily_time = excluded.daily_time,
            enabled = excluded.enabled,
            cache_detail = excluded.cache_detail,
+           resume_on_startup = excluded.resume_on_startup,
            page_size = excluded.page_size,
            next_run_at = excluded.next_run_at,
            updated_at = excluded.updated_at`
@@ -190,6 +209,7 @@ export function createCollectScheduleStore(file: string): CollectScheduleStore {
         dailyTime,
         enabled ? 1 : 0,
         cacheDetail ? 1 : 0,
+        resumeOnStartup ? 1 : 0,
         pageSize,
         next,
         existing?.lastRunAt ?? '',
@@ -212,7 +232,8 @@ export function createCollectScheduleStore(file: string): CollectScheduleStore {
       database()
         .prepare(
           `SELECT site_id, mode, fetch_range, timing, interval_minutes, daily_time, enabled,
-                  cache_detail, page_size, next_run_at, last_run_at, created_at, updated_at
+                  cache_detail, resume_on_startup, page_size, next_run_at, last_run_at,
+                  created_at, updated_at
            FROM collect_schedules
            WHERE enabled = 1 AND next_run_at <> '' AND next_run_at <= ?
            ORDER BY next_run_at ASC`

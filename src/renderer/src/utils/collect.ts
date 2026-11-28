@@ -1,5 +1,7 @@
 /** 采集相关文案与格式化：进度、采集、概览三个分区共用，避免各写一份 */
 
+import { formatDateTime } from './format'
+
 /** 采集状态文案 */
 export const COLLECT_STATUS_TEXT: Record<CollectStatus, string> = {
   idle: '未采集',
@@ -91,13 +93,23 @@ export function formatInterval(minutes: number): string {
   return `${Number.isInteger(hours) ? hours : hours.toFixed(1)} 小时`
 }
 
-/** 定时方式的短说明：每天 20:00 / 每 6 小时 */
+/** 定时方式的短说明：每天 20:00 / 每 6 小时 / 软件启动后 */
 export function formatScheduleTiming(
   schedule: Pick<VideoSchedule, 'timing' | 'intervalMinutes' | 'dailyTime'>
 ): string {
+  if (schedule.timing === 'startup') return '软件启动后（当天首次）'
   return schedule.timing === 'daily'
     ? `每天 ${schedule.dailyTime}`
     : `每 ${formatInterval(schedule.intervalMinutes)}`
+}
+
+/** 「下次运行」文案：软件启动后的计划没有时间点，写「当天首次启动」 */
+export function formatScheduleNextRun(
+  schedule: Pick<VideoSchedule, 'timing' | 'enabled' | 'nextRunAt'>
+): string {
+  if (!schedule.enabled) return '未启用'
+  if (schedule.timing === 'startup') return '当天首次启动'
+  return schedule.nextRunAt ? formatDateTime(schedule.nextRunAt, true) : '未启用'
 }
 
 /** 站点显示名；拿不到站点（已删除）时退化到 ID 前缀 */

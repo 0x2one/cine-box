@@ -31,6 +31,7 @@ import {
   COLLECT_STATUS_TEXT,
   MANUAL_CACHE_DETAIL_KEY,
   collectProgressKey,
+  formatScheduleNextRun,
   formatScheduleTiming,
   isResumableStatus,
   manualCacheDetail,
@@ -84,6 +85,7 @@ interface ScheduleValues {
   mode: ScheduleMode
   fetchRange: FetchRange
   cacheDetail: boolean
+  resumeOnStartup: boolean
 }
 
 /** 控制台「采集」：按站点发起手动采集、设置定时计划 */
@@ -203,7 +205,8 @@ function CollectPanel({
       dailyTime: dayjs().hour(hour).minute(minute).second(0),
       mode: existing?.mode ?? 'incremental',
       fetchRange: existing?.fetchRange ?? '24h',
-      cacheDetail: existing?.cacheDetail ?? true
+      cacheDetail: existing?.cacheDetail ?? true,
+      resumeOnStartup: existing?.resumeOnStartup ?? true
     })
   }, [scheduleTarget, schedules, scheduleForm])
 
@@ -265,8 +268,9 @@ function CollectPanel({
     }
     setSaving(true)
     try {
-      const timing: ScheduleTiming = values.timing === 'daily' ? 'daily' : 'interval'
-      // 「每天固定时间」会把间隔输入框卸载，validateFields 只回传当时挂载的字段，
+      const timing: ScheduleTiming =
+        values.timing === 'daily' ? 'daily' : values.timing === 'startup' ? 'startup' : 'interval'
+      // 「每天固定时间」「软件启动后」会把间隔输入框卸载，validateFields 只回传当时挂载的字段，
       // 所以间隔要从表单 store 里补读，切回「按时间间隔」时还是用户填过的值
       const intervalMinutes = Number(
         values.intervalMinutes ?? scheduleForm.getFieldValue('intervalMinutes')
@@ -279,7 +283,8 @@ function CollectPanel({
         dailyTime: timing === 'daily' && values.dailyTime ? values.dailyTime.format('HH:mm') : '',
         mode: values.mode,
         fetchRange: values.mode === 'full' ? 'all' : values.fetchRange,
-        cacheDetail: values.cacheDetail
+        cacheDetail: values.cacheDetail,
+        resumeOnStartup: Boolean(values.resumeOnStartup)
       })
       if (!result.ok) {
         message.error(
@@ -428,11 +433,7 @@ function CollectPanel({
                   </span>
                   <span>
                     计划：
-                    {!schedule
-                      ? '—'
-                      : schedule.enabled && schedule.nextRunAt
-                        ? formatDateTime(schedule.nextRunAt, true)
-                        : '未启用'}
+                    {schedule ? formatScheduleNextRun(schedule) : '—'}
                   </span>
                   {/* 定时一行常驻，跟「计划」一样：没配计划时就是一条横线 */}
                   <span>
@@ -440,6 +441,7 @@ function CollectPanel({
                     {schedule ? formatScheduleTiming(schedule) : '—'}
                     {schedule && schedule.pageSize > 0 ? ` · 每页 ${schedule.pageSize} 条` : ''}
                     {schedule?.cacheDetail ? ' · 含详情缓存' : ''}
+                    {schedule?.resumeOnStartup ? ' · 启动继续' : ''}
                   </span>
                 </div>
 
@@ -614,6 +616,7 @@ function CollectPanel({
             <Radio.Group>
               <Radio.Button value="interval">按时间间隔</Radio.Button>
               <Radio.Button value="daily">每天固定时间</Radio.Button>
+              <Radio.Button value="startup">软件启动后</Radio.Button>
             </Radio.Group>
           </Form.Item>
           {scheduleTiming === 'daily' ? (
@@ -625,6 +628,10 @@ function CollectPanel({
             >
               <TimePicker format="HH:mm" minuteStep={5} style={{ width: '100%' }} />
             </Form.Item>
+          ) : scheduleTiming === 'startup' ? (
+            <div className="collect-schedule-note">
+              当天第一次打开应用时采集一次；同一天再启动不会重复，应用一整天没开的不会补跑。
+            </div>
           ) : (
             <Form.Item
               name="intervalMinutes"
@@ -643,7 +650,7 @@ function CollectPanel({
               />
             </Form.Item>
           )}
-          {scheduleTiming !== 'daily' && (
+          {scheduleTiming === 'interval' && (
             <div className="collect-interval-presets">
               {INTERVAL_OPTIONS.map((option) => (
                 <Button
@@ -673,6 +680,13 @@ function CollectPanel({
             extra="勾选后每次定时采集都会顺带生成详情缓存，会明显增加单次耗时与磁盘占用。"
           >
             <Checkbox>采集时同时生成详情缓存</Checkbox>
+          </Form.Item>
+          <Form.Item
+            name="resumeOnStartup"
+            valuePropName="checked"
+            extra="应用被关闭（或崩溃）时还没跑完的采集，下次启动会自动接着采，不用手动点「继续」。只对本站点生效。"
+          >
+            <Checkbox>启动后继续上次没跑完的采集</Checkbox>
           </Form.Item>
         </Form>
       </Modal>

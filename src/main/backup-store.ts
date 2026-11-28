@@ -103,11 +103,13 @@ interface ScheduleRow {
   siteId: string
   mode: 'incremental' | 'full'
   fetchRange: 'all' | '24h' | '48h'
-  timing: 'interval' | 'daily'
+  timing: 'interval' | 'daily' | 'startup'
   intervalMinutes: number
   dailyTime: string
   enabled: boolean
   cacheDetail: boolean
+  /** 应用启动时继续上次被打断的采集；旧备份缺这个字段按开处理 */
+  resumeOnStartup: boolean
   /** 保存计划时探测到的真实每页条数；0 = 未知（旧备份） */
   pageSize: number
   nextRunAt: string
@@ -228,7 +230,7 @@ ORDER BY rowid
 
 const SELECT_SCHEDULES = `
 SELECT site_id, mode, fetch_range, timing, interval_minutes, daily_time, enabled, cache_detail,
-       page_size, next_run_at, last_run_at, created_at, updated_at
+       resume_on_startup, page_size, next_run_at, last_run_at, created_at, updated_at
 FROM collect_schedules
 ORDER BY created_at ASC, rowid ASC
 `
@@ -258,8 +260,8 @@ VALUES (?, ?, ?, ?, ?, ?)
 const INSERT_SCHEDULE = `
 INSERT INTO collect_schedules
   (site_id, mode, fetch_range, timing, interval_minutes, daily_time, enabled, cache_detail,
-   page_size, next_run_at, last_run_at, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+   resume_on_startup, page_size, next_run_at, last_run_at, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -478,9 +480,10 @@ function parseSchedules(value: unknown, siteIds: Set<string>): ScheduleRow[] | n
     if (!mode || !fetchRange || !Number.isFinite(interval) || interval < 5) return null
     if (mode === 'full' && fetchRange !== 'all') return null
     if (typeof item.enabled !== 'boolean') return null
-    // 旧备份没有 cacheDetail / timing 字段，按关闭、按间隔处理
+    // 旧备份没有 cacheDetail / timing / resumeOnStartup，按关闭、按间隔、按开处理
     const cacheDetail = item.cacheDetail === true
-    const timing = item.timing === 'daily' ? 'daily' : 'interval'
+    const timing =
+      item.timing === 'daily' ? 'daily' : item.timing === 'startup' ? 'startup' : 'interval'
     const dailyTime = timing === 'daily' ? (requiredText(item.dailyTime, 5) ?? '') : ''
     if (timing === 'daily' && !isValidDailyTime(dailyTime)) return null
     const createdAt = timestamp(item.createdAt, new Date().toISOString())
@@ -498,6 +501,7 @@ function parseSchedules(value: unknown, siteIds: Set<string>): ScheduleRow[] | n
       dailyTime,
       enabled: item.enabled,
       cacheDetail,
+      resumeOnStartup: item.resumeOnStartup !== false,
       pageSize,
       nextRunAt: optionalText(item.nextRunAt, 40),
       lastRunAt: optionalText(item.lastRunAt, 40),
@@ -635,11 +639,17 @@ function readState(database: DatabaseSync): BackupData {
           raw.fetch_range === '24h' || raw.fetch_range === '48h'
             ? raw.fetch_range
             : ('all' as const),
-        timing: raw.timing === 'daily' ? ('daily' as const) : ('interval' as const),
+        timing:
+          raw.timing === 'daily'
+            ? ('daily' as const)
+            : raw.timing === 'startup'
+              ? ('startup' as const)
+              : ('interval' as const),
         intervalMinutes: Number(raw.interval_minutes ?? 360),
         dailyTime: String(raw.daily_time ?? ''),
         enabled: Number(raw.enabled ?? 1) !== 0,
         cacheDetail: Number(raw.cache_detail ?? 0) !== 0,
+        resumeOnStartup: Number(raw.resume_on_startup ?? 1) !== 0,
         pageSize: Number(raw.page_size ?? 0) || 0,
         nextRunAt: String(raw.next_run_at ?? ''),
         lastRunAt: String(raw.last_run_at ?? ''),
@@ -706,6 +716,7 @@ function applyState(database: DatabaseSync, data: BackupData): void {
         row.dailyTime,
         row.enabled ? 1 : 0,
         row.cacheDetail ? 1 : 0,
+        row.resumeOnStartup ? 1 : 0,
         row.pageSize,
         row.nextRunAt,
         row.lastRunAt,

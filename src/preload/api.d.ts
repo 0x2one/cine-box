@@ -741,7 +741,8 @@ type CollectMode = 'incremental' | 'full' | 'search'
 /** 定时计划只支持按列表翻页的两种 */
 type ScheduleMode = 'incremental' | 'full'
 type FetchRange = 'all' | '24h' | '48h'
-type ScheduleTiming = 'interval' | 'daily'
+/** 定时方式：按间隔 / 每天固定时间 / 当天第一次启动应用时 */
+type ScheduleTiming = 'interval' | 'daily' | 'startup'
 type CollectStatus = 'idle' | 'queued' | 'running' | 'paused' | 'replacing' | 'done' | 'error'
 type CollectOrigin = 'manual' | 'schedule'
 type LogLevel = 'info' | 'warn' | 'error'
@@ -777,6 +778,8 @@ interface VideoCollectProgress {
   startedAt: string
   finishedAt: string
   updatedAt: string
+  /** 上次是被应用退出 / 崩溃打断的（不是用户手动暂停）；启用「启动后继续」的计划会接着采 */
+  interrupted: boolean
   /** 只有 mode = search 才有：这条进度绑定的关键词与各自的采集状态 */
   words?: CollectSearchWord[]
 }
@@ -815,6 +818,8 @@ interface VideoSchedule {
   enabled: boolean
   /** 采集时是否顺带生成详情缓存 */
   cacheDetail: boolean
+  /** 应用启动时继续上次被退出打断的采集（只对本站点生效） */
+  resumeOnStartup: boolean
   /** 保存计划时探测到的真实每页条数；0 = 未知 */
   pageSize: number
   nextRunAt: string
@@ -832,6 +837,8 @@ interface VideoScheduleInput {
   mode: ScheduleMode
   fetchRange: FetchRange
   cacheDetail?: boolean
+  /** 启动后继续上次没跑完的采集；省略时保持原设置（新计划默认开） */
+  resumeOnStartup?: boolean
   /** 探测结果由主进程写入，渲染层不传 */
   pageSize?: number
 }

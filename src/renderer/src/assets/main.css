@@ -3426,6 +3426,18 @@
   margin-bottom: 4px;
 }
 
+/* 「软件启动后」没有输入项，用一行说明顶上原来的时间 / 间隔表单位置 */
+.collect-schedule-note {
+  margin: -2px 0 14px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-muted);
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.65;
+}
+
 /* 采集 / 定时采集弹窗：说明文字比正文小一号、用弱色，长段提示不跟正文抢眼 */
 body .collect-form .ant-form-item-extra {
   margin-top: 4px;
