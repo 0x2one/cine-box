@@ -52,6 +52,9 @@ button {
  * 下面这层 scrim 专门负责压暗——它比标题条高（56px），渐变才能从 72% 平滑落到 0，
  * 标题和按钮那一行始终落在够暗的一段里（只靠标题条自己那 30px 做渐变，字压到一半就透明了）。
  * 整条标题是拖拽区，按钮单独退出拖拽，否则点不到。
+ *
+ * 显隐跟播放器下方的控制条同步（见文件末尾的 `.is-idle`）：控制条收起时这条也一起淡出，
+ * 看片时画面上不留任何常驻元素。
  */
 .pip-scrim {
   position: absolute;
@@ -62,6 +65,9 @@ button {
   height: 56px;
   background: linear-gradient(to bottom, rgb(0 0 0 / 72%), rgb(0 0 0 / 0));
   pointer-events: none;
+  transition:
+    opacity 200ms ease,
+    visibility 200ms ease;
 }
 
 .pip-head {
@@ -77,6 +83,9 @@ button {
   /* 右边给两颗按钮让位：它们是独立的一层，压在这条上面 */
   padding: 0 58px 0 10px;
   -webkit-app-region: drag;
+  transition:
+    opacity 200ms ease,
+    visibility 200ms ease;
 }
 
 .pip-title {
@@ -117,6 +126,9 @@ button {
   align-items: center;
   gap: 2px;
   -webkit-app-region: no-drag;
+  transition:
+    opacity 200ms ease,
+    visibility 200ms ease;
 }
 
 .pip-head-btn {
@@ -145,6 +157,24 @@ button {
 .pip-head-btn.is-close:hover {
   background: #d94b4b;
   color: #ffffff;
+}
+
+/*
+ * 顶部操作栏跟着播放器下方的控制条一起收放（`PipApp` 订阅 ArtPlayer 的 `control` 事件，
+ * 收起时给 `.pip-app` 加 `is-idle`）。淡出时长跟 ArtPlayer 的 `--art-transition-duration`
+ * 一样是 200ms，两条栏一上一下同时消失，不会一个先走一个还在。
+ *
+ * 隐藏必须带 `visibility: hidden` + `pointer-events: none`，不能只把 opacity 降到 0：
+ * 透明之后标题条还是拖拽区、两颗按钮还压在画面上方，看不见却能点到 / 抢走拖拽。
+ * `visibility` 也写进 transition 是因为它是「延迟生效」的开关：淡出跑完才真正不可见，
+ * 淡入时立刻可见、跟着 opacity 一起亮起来。
+ */
+.pip-app.is-idle .pip-scrim,
+.pip-app.is-idle .pip-head,
+.pip-app.is-idle .pip-head-actions {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
 }
 
 /*
