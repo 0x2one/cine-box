@@ -1,15 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import {
-  LeftOutlined,
-  ReloadOutlined,
-  RightOutlined,
-  SyncOutlined,
-  VideoCameraOutlined
-} from '@ant-design/icons'
+import { ReloadOutlined, SyncOutlined, VideoCameraOutlined } from '@ant-design/icons'
 import { applyPlayerAppearance, findAccent, findTheme } from '../theme/appearance'
 import { formatBytes } from '../utils/format'
 import { CastPanel, CastStage } from './CastPanel'
+import PanelToggle from './PanelToggle'
 import PlayerPanel, { type PlayerPanelTab } from './PlayerPanel'
+import PlayerHud from './PlayerHud'
 import { useCastSession } from './useCastSession'
 import PlayerTitleBar from './PlayerTitleBar'
 import {
@@ -576,18 +572,19 @@ function PlayerSession({
     notice: (text) => noticeRef.current(text)
   })
 
-  const { retry, notice, switchSource, position, pause, resume, seekTo } = useArtPlayer({
-    containerRef: stageRef,
-    // 重试 / 重新加载时旧剧集还在，先别把播放器拆掉，等新数据到了再切
-    url: playUrl,
-    poster: detail?.pic,
-    accent,
-    onEnded: goNext,
-    onError: (message) => setPlayError(message),
-    onEpisodes,
-    onCache: () => cacheCurrentRef.current(),
-    onCast: cast.toggle
-  })
+  const { retry, notice, switchSource, position, pause, resume, seekTo, controls, hudHost } =
+    useArtPlayer({
+      containerRef: stageRef,
+      // 重试 / 重新加载时旧剧集还在，先别把播放器拆掉，等新数据到了再切
+      url: playUrl,
+      poster: detail?.pic,
+      accent,
+      onEnded: goNext,
+      onError: (message) => setPlayError(message),
+      onEpisodes,
+      onCache: () => cacheCurrentRef.current(),
+      onCast: cast.toggle
+    })
 
   useEffect(() => {
     noticeRef.current = notice
@@ -832,6 +829,9 @@ function PlayerSession({
           {/* ArtPlayer 的挂载点：尺寸由外层 section 决定 */}
           <div className="player-stage-art" ref={stageRef} />
 
+          {/* 全屏 HUD：portal 进播放器内部（全屏元素就是播放器本身，这一层的兄弟节点全屏时看不见） */}
+          {!cast.state.active && <PlayerHud host={hudHost} title={title} episode={episodeName} />}
+
           {cacheChip && (
             <div className={`player-cache-chip is-${cacheChip.tone}`} role="status">
               <span className="player-cache-dot" aria-hidden="true" />
@@ -853,12 +853,7 @@ function PlayerSession({
               {errorHint && <p className="player-state-hint">{errorHint}</p>}
               {refreshNote && <p className="player-state-hint is-warn">{refreshNote}</p>}
               <div className="player-state-actions">
-                <button
-                  type="button"
-                  className="player-btn"
-                  onClick={reload}
-                  disabled={refreshing}
-                >
+                <button type="button" className="player-btn" onClick={reload} disabled={refreshing}>
                   <ReloadOutlined />
                   重新加载
                 </button>
@@ -959,16 +954,12 @@ function PlayerSession({
         )}
 
         {line && (
-          <button
-            type="button"
-            className="player-panel-toggle"
-            onClick={onTogglePanel}
-            title={panelOpen ? '收起侧边面板' : '展开侧边面板'}
-            aria-label={panelOpen ? '收起侧边面板' : '展开侧边面板'}
-            aria-expanded={panelOpen}
-          >
-            {panelOpen ? <LeftOutlined /> : <RightOutlined />}
-          </button>
+          <PanelToggle
+            open={panelOpen}
+            pinned={cast.open}
+            controls={controls}
+            onToggle={onTogglePanel}
+          />
         )}
       </div>
     </div>
@@ -1027,7 +1018,7 @@ function LocalSession({
     notice: () => {}
   })
 
-  const { retry, pause, resume, seekTo, position } = useArtPlayer({
+  const { retry, pause, resume, seekTo, position, hudHost } = useArtPlayer({
     containerRef: stageRef,
     url: payload.fileUrl,
     type: hls ? 'm3u8' : 'auto',
@@ -1059,6 +1050,8 @@ function LocalSession({
         {/* 下载中心播缓存包时也有同一块投屏面板，钉住控制条的规则一样 */}
         <section className={`player-stage${cast.open ? ' is-cast-open' : ''}`}>
           <div className="player-stage-art" ref={stageRef} />
+
+          {!cast.state.active && <PlayerHud host={hudHost} title={title} episode={episode} />}
 
           {playError && (
             <div className="player-state is-overlay">

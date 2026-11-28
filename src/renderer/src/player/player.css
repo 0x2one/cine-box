@@ -125,6 +125,97 @@ button {
   margin-top: 3px;
 }
 
+/* ── 全屏 HUD ── */
+
+/*
+ * 全屏播放时浮在视频顶部的一行信息：左上是片名 + 集数，右上是当前时间。
+ * 这块 DOM 由 useArtPlayer 建在播放器内部——全屏元素就是 `.art-video-player` 本身，
+ * 放在 `.player-stage` 里的兄弟节点（标题栏、缓存 chip 那种）全屏时根本看不见。
+ * 显隐完全交给 ArtPlayer 的两个类：`art-fullscreen`（正在全屏）+ `art-control-show`（控制条可见），
+ * 控制条一收起就跟着淡出，不用另外监听事件。
+ * z-index 65：压过视频层（40）和暂停遮罩（50），也压过控制条（60）——两者上下不重叠，
+ * 但这样暂停时那层半透明遮罩不会把顶部的字一起压暗。
+ */
+.player-hud {
+  position: absolute;
+  inset: 0;
+  z-index: 65;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 18px 20px 0;
+  /*
+   * 顶部一层压暗：浅色画面上白字也得看得清（实测纯白画面顶到 255 时，
+   * 46% 的起始浓度在文字那一行只剩三成，字就糊在画面里了）。
+   * 浓度和高度都按「文字占 y≈18–40」来定，过渡到 148px 结束，别拖出一条灰带。
+   */
+  background: linear-gradient(
+    to bottom,
+    rgb(0 0 0 / 72%),
+    rgb(0 0 0 / 44%) 76px,
+    rgb(0 0 0 / 0) 148px
+  );
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 220ms ease;
+}
+
+.art-video-player.art-fullscreen.art-control-show .player-hud {
+  opacity: 1;
+}
+
+.player-hud-clock {
+  flex: none;
+  color: rgb(255 255 255 / 86%);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.05em;
+  line-height: 1.6;
+  text-shadow: 0 1px 3px rgb(0 0 0 / 45%);
+}
+
+.player-hud-heading {
+  display: flex;
+  overflow: hidden;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+}
+
+.player-hud-title {
+  overflow: hidden;
+  min-width: 0;
+  color: #ffffff;
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  line-height: 1.6;
+  text-overflow: ellipsis;
+  text-shadow: 0 1px 3px rgb(0 0 0 / 45%);
+  white-space: nowrap;
+}
+
+/* 集数胶囊：全屏里视频颜色不可预测，用中性半透明白，不做标题栏那种强调色 */
+.player-hud-episode {
+  flex: none;
+  padding: 0 7px;
+  border-radius: 4px;
+  background: rgb(255 255 255 / 18%);
+  color: rgb(255 255 255 / 92%);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.02em;
+  line-height: 1.5;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .player-hud {
+    transition: none;
+  }
+}
+
 /* ── 标题栏 ── */
 
 .player-titlebar {
@@ -389,11 +480,28 @@ button {
   transform: translateY(-50%);
   transition:
     background-color 140ms ease,
-    color 140ms ease;
+    color 140ms ease,
+    opacity 160ms ease,
+    transform 160ms ease,
+    visibility 160ms ease;
 }
 
 .player-body.has-panel .player-panel-toggle {
   right: var(--panel-w);
+}
+
+/*
+ * 面板收起时，这颗按钮只是浮在画面上的一颗「展开」；控制条都收起来了，画面右侧也不该
+ * 还留一颗孤零零的钮，所以跟着控制条一起隐身（.is-idle 由 ArtPlayer 的 control 事件驱动，
+ * 见 PlayerApp 的 PanelToggle）：面板展开时它贴着自己的面板，投屏面板打开时控制条被钉住，
+ * 这两种情况都照常在。
+ * visibility 一起做成过渡：淡出跑完才真正不可见，这样过渡期间不会闪，隐藏后也不会被 Tab 选中。
+ */
+.player-panel-toggle.is-idle {
+  visibility: hidden;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(-50%) translateX(10px);
 }
 
 .player-panel-toggle:hover {

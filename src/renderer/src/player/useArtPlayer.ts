@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import Artplayer from 'artplayer'
 import Hls from 'hls.js'
 
@@ -91,6 +91,18 @@ export interface UseArtPlayerOptions {
   onCast?: () => void
 }
 
+/**
+ * 控制条显隐（ArtPlayer 的 control 事件 / `art-control-show` 类）。
+ * 播放页右缘那颗面板开合按钮要跟着控制条一起隐身，但它不在 React 的播放器状态里，
+ * 所以这里只提供一次订阅，让按钮自己重渲染，不牵动整个播放会话。
+ */
+export interface PlayerControlsState {
+  /** 控制条当前是否可见 */
+  visible: () => boolean
+  /** 订阅显隐变化；播放器重建（重试 / 换集重建）后订阅仍然有效，不用重新挂 */
+  subscribe: (listener: () => void) => () => void
+}
+
 export interface ArtPlayerHandle {
   /** 当前这集彻底放不出来时重建播放器 */
   retry: () => void
@@ -111,6 +123,10 @@ export interface ArtPlayerHandle {
   resume: () => void
   /** 跳转到指定秒数（停投时按电视位置续上） */
   seekTo: (seconds: number) => void
+  /** 控制条显隐：面板收起时那颗开合按钮跟着它一起隐身 */
+  controls: PlayerControlsState
+  /** 全屏 HUD 的挂载点（播放器元素内部的一个 div，创建实例时挂上去） */
+  hudHost: HTMLElement | null
 }
 
 /**
@@ -147,6 +163,23 @@ export function useArtPlayer({
    * 创建完那一刻 art.url 永远不等于 m3u8，直接比会把同一集再切一次。
    */
   const appliedRef = useRef<string | null>(null)
+  /** 控制条显隐的订阅者：监听表放在实例外面，播放器重建期间订阅不会丢 */
+  const controlListenersRef = useRef<Set<() => void>>(new Set())
+  const controls = useMemo<PlayerControlsState>(
+    () => ({
+      visible: () => artRef.current?.controls.show ?? false,
+      subscribe: (listener) => {
+        const listeners = controlListenersRef.current
+        listeners.add(listener)
+        return () => {
+          listeners.delete(listener)
+        }
+      }
+    }),
+    []
+  )
+  /** 全屏 HUD 的挂载点：播放器建好之后才有 */
+  const [hudHost, setHudHost] = useState<HTMLElement | null>(null)
   /** 重建计数：重试时 +1，让创建 effect 重跑 */
   const [generation, setGeneration] = useState(0)
   const hasUrl = Boolean(url)
@@ -265,6 +298,19 @@ export function useArtPlayer({
     artRef.current = instance
     appliedRef.current = firstUrl
 
+    // 控制条显隐：ArtPlayer 用 `art-control-show` 类表示，这里只把变化转发给订阅者
+    const notifyControls = (): void => {
+      for (const listener of controlListenersRef.current) listener()
+    }
+    instance.on('control', notifyControls)
+
+    // 全屏 HUD 的挂载点：全屏元素是播放器本身（ArtPlayer 直接 requestFullscreen `.art-video-player`），
+    // 只能挂在它里面；`.player-stage` 里的兄弟节点全屏时一律看不见
+    const hud = document.createElement('div')
+    hud.className = 'player-hud'
+    instance.template.$player.appendChild(hud)
+    setHudHost(hud)
+
     // 右键菜单：ArtPlayer 会无条件加一条指向官网的版本项，这里摘掉，
     // 只保留倍速 / 画面比例 / 统计信息 / 关闭
     instance.contextmenu.remove('version')
@@ -334,6 +380,9 @@ export function useArtPlayer({
     })
 
     return () => {
+      instance.off('control', notifyControls)
+      hud.remove()
+      setHudHost(null)
       artRef.current = null
       appliedRef.current = null
       instance.destroy(true)
@@ -456,5 +505,15 @@ export function useArtPlayer({
     instance.currentTime = Math.max(0, seconds)
   }, [])
 
-  return { retry, notice, switchSource, position, pause, resume, seekTo }
+  return {
+    retry,
+    notice,
+    switchSource,
+    position,
+    pause,
+    resume,
+    seekTo,
+    controls,
+    hudHost
+  }
 }
