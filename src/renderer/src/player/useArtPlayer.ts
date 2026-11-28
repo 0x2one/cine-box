@@ -54,22 +54,22 @@ const CAST_ICON =
   '</svg>'
 
 /**
- * 控制条「快退 / 快进」的图标：一圈逆 / 顺时针的箭头（Feather 的 rotate-ccw / rotate-cw），
- * 画布 22×22 与自带控件一致。秒数写在按钮 tooltip 里（「快退 15 秒」）——20px 下把数字塞进
- * 图标里会糊成一团，画中画小窗的控制条还会缩到 20px。
- * 每个 path 自己写 fill="none"：ArtPlayer 注入的 `.art-video-player svg{fill:…}`
- * 会盖掉 `<svg fill="none">` 上的表现属性，一被填实就成了两块实心饼。
+ * 控制条「快退 / 快进」的图标：一个粗箭头 + 秒数（`‹15` / `15›`），方向和秒数一眼都能读出来。
+ * 画中画小窗的控制条只有 20px 图标，试过「圆环 + 15」「双箭头 + 15」，20px 下圆环会糊成一团、
+ * 双箭头又挤，最后选了单箭头配数字。
+ * 箭头那条 path 必须自己写 fill="none"：ArtPlayer 注入的 `.art-video-player svg{fill:…}`
+ * 会盖掉 `<svg fill="none">` 上的表现属性，一被填实箭头就成了一块实心饼。
  */
 const SEEK_BACK_ICON =
-  '<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">' +
-  '<polyline points="1 4 1 10 7 10" fill="none"/>' +
-  '<path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10" fill="none"/>' +
+  '<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24">' +
+  '<path d="M7.8 5.6 2.8 12l5 6.4" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>' +
+  '<text x="15.8" y="15.5" text-anchor="middle" font-size="10.4" font-weight="600" fill="currentColor">15</text>' +
   '</svg>'
 
 const SEEK_FORWARD_ICON =
-  '<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">' +
-  '<polyline points="23 4 23 10 17 10" fill="none"/>' +
-  '<path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" fill="none"/>' +
+  '<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24">' +
+  '<path d="M16.2 5.6 21.2 12l-5 6.4" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>' +
+  '<text x="8.2" y="15.5" text-anchor="middle" font-size="10.4" font-weight="600" fill="currentColor">15</text>' +
   '</svg>'
 
 function readVolume(): number {
