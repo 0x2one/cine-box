@@ -350,7 +350,14 @@ function HomeRail({
  * 左上角第一格是最新 5 部的跑马灯：两行三列的大图，封面左右铺满、上下取中间，
  * 信息压在图上（底部深色过渡），支持左右拖动切换；这 5 部不再进入下方列表。
  */
-function HomeLatest({ onOpenBrowse }: { onOpenBrowse: () => void }): React.JSX.Element {
+function HomeLatest({
+  active,
+  onOpenBrowse
+}: {
+  /** 推荐页是不是正在展示：常驻页面被切走时跑马灯停住，切回来接着播 */
+  active: boolean
+  onOpenBrowse: () => void
+}): React.JSX.Element {
   const rootRef = useRef<HTMLElement>(null)
   const [items, setItems] = useState<VideoListItem[]>([])
   const [total, setTotal] = useState<number | null>(null)
@@ -504,13 +511,13 @@ function HomeLatest({ onOpenBrowse }: { onOpenBrowse: () => void }): React.JSX.E
 
   // 跑马灯自动轮播：悬停 / 聚焦 / 拖动时暂停；系统要求减少动效时不自动播
   useEffect(() => {
-    if (leadCount < 2 || leadPaused || leadDragging) return
+    if (!active || leadCount < 2 || leadPaused || leadDragging) return
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
     const timer = window.setInterval(() => {
       if (!document.hidden) setLeadIndex((index) => (index + 1) % leadCount)
     }, LATEST_LEAD_MS)
     return () => window.clearInterval(timer)
-  }, [leadCount, leadPaused, leadDragging])
+  }, [active, leadCount, leadPaused, leadDragging])
 
   const retry = (): void => {
     const state = guard.current
@@ -719,9 +726,12 @@ function HomeLatest({ onOpenBrowse }: { onOpenBrowse: () => void }): React.JSX.E
  * 海报、卡片和跑马灯都直接打开独立播放窗口；分类标题和「全部」跳到视频列表页。
  */
 function HomeView({
+  active,
   onOpenConsole,
   onOpenBrowse
 }: {
+  /** 推荐页是不是正在展示：常驻页面被切走时要停掉全局快捷键与轮播 */
+  active: boolean
   onOpenConsole: () => void
   onOpenBrowse: (categoryId: string | null) => void
 }): React.JSX.Element {
@@ -805,13 +815,13 @@ function HomeView({
   )
 
   useEffect(() => {
-    if (posters.length < 2 || paused) return
+    if (!active || posters.length < 2 || paused) return
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
     const timer = window.setInterval(() => {
       if (!document.hidden) go(index + 1)
     }, AUTOPLAY_MS)
     return () => window.clearInterval(timer)
-  }, [go, index, paused, posters.length])
+  }, [active, go, index, paused, posters.length])
 
   /** 叠层拖动：往左拖翻到下一部，往右拖回上一部，和手机上滑动一致 */
   const deckRef = useRef<HTMLDivElement>(null)
@@ -887,8 +897,9 @@ function HomeView({
     go(target)
   }
 
-  // 左右键翻海报：焦点在输入框 / 文本域里时不抢按键
+  // 左右键翻海报：焦点在输入框 / 文本域里时不抢按键；页面被切走时不响应
   useEffect(() => {
+    if (!active) return
     const onKey = (event: KeyboardEvent): void => {
       const target = event.target as HTMLElement | null
       const typing =
@@ -900,7 +911,7 @@ function HomeView({
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
-  }, [go, index])
+  }, [active, go, index])
 
   const railSections = useMemo(() => {
     return sections
@@ -1053,7 +1064,7 @@ function HomeView({
           ))}
 
           {/* 最后一条轨道下面按更新时间倒序继续往下翻，第一格是最新 5 部的跑马灯 */}
-          {hasContent && <HomeLatest onOpenBrowse={() => onOpenBrowse(null)} />}
+          {hasContent && <HomeLatest active={active} onOpenBrowse={() => onOpenBrowse(null)} />}
 
           {!hasContent && (
             <div className="home-empty-state">

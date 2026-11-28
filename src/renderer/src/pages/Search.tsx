@@ -309,11 +309,14 @@ function SearchAurora(): React.JSX.Element {
  * 结果行的封面和片名都能点开独立播放窗口（同首页 / 列表页的卡片），没有详情页。
  */
 function SearchView({
+  active,
   initialKeyword = '',
   onKeywordChange,
   onOpenBrowse
 }: {
-  /** 从控制台 / 设置返回时恢复的搜索词，空串表示停在初始态 */
+  /** 搜索页是不是正在展示：常驻页面切回来时要补一次输入框聚焦 */
+  active: boolean
+  /** 页面被卸载过（进控制台 / 设置）再回来时恢复的搜索词，空串表示停在初始态 */
   initialKeyword?: string
   /** 已提交的关键词变化时上报，离开再回来时用它恢复这一页 */
   onKeywordChange?: (keyword: string) => void
@@ -524,6 +527,17 @@ function SearchView({
     // eslint-disable-next-line react-hooks/set-state-in-effect
     if (initialKeyword.trim()) startSearch(initialKeyword)
   }, [initialKeyword, startSearch])
+
+  /**
+   * 常驻页面切回来不会重新挂载，输入框的 `autoFocus` 也就不会再生效：这里补一次聚焦，
+   * 切到搜索页就能直接改词。`preventScroll` 保证不会把保留下来的滚动位置拽回顶部。
+   */
+  useEffect(() => {
+    if (!active) return
+    rootRef.current
+      ?.querySelector<HTMLInputElement>('.search-form-field input')
+      ?.focus({ preventScroll: true })
+  }, [active])
 
   /** 记一条搜索历史：同一关键词只留一条（忽略大小写），最近的排最前，最多 10 条 */
   const rememberKeyword = useCallback((value: string): void => {

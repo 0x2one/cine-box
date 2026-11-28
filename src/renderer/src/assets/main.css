@@ -116,6 +116,31 @@
   animation: page-in 180ms ease-out;
 }
 
+/*
+ * 展示端常驻页面（推荐 / 找片看 / 搜索视频）：三个页面同时挂在 .app-body 里叠着放，
+ * 切换 tab 只改显隐，不重建，所以列表、搜索词、滚动位置、海报位置都留着。
+ *
+ * 藏起来用 visibility 而不是 display：display:none 会把滚动容器从布局里摘掉，
+ * scrollTop 归零、clientHeight / scrollHeight 变 0，隐藏页里的滚动加载也会误判成到底。
+ * visibility 下布局和滚动位置都还在，切回来就是离开时的样子。
+ */
+.page-keep {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  visibility: hidden;
+  pointer-events: none;
+  /* 常驻页面挂载时不播淡入，切回来（.is-active）才播一次 */
+  animation: none;
+}
+
+.page-keep.is-active {
+  z-index: 1;
+  visibility: visible;
+  pointer-events: auto;
+  animation: page-in 180ms ease-out;
+}
+
 @keyframes page-in {
   from {
     opacity: 0;
@@ -129,6 +154,11 @@
 
 @media (prefers-reduced-motion: reduce) {
   .page {
+    animation: none;
+  }
+
+  /* .page-keep.is-active 的选择器更具体，要单独关掉 */
+  .page-keep.is-active {
     animation: none;
   }
 
