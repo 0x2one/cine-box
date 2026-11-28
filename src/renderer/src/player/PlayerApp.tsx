@@ -200,6 +200,11 @@ function PlayerSession({
   const [errorText, setErrorText] = useState('')
   const [errorHint, setErrorHint] = useState('')
   const [playError, setPlayError] = useState('')
+  /**
+   * 画中画占着的是哪一集的地址：和当前 playUrl 一致才算「本地这一路停着」。
+   * 用地址而不是布尔量，换集 / 换片时状态自动失效，不用在 effect 里 setState 清它。
+   */
+  const [pipUrl, setPipUrl] = useState<string | null>(null)
   const [reloadToken, setReloadToken] = useState(0)
   const [autoNext, setAutoNext] = useState(readAutoNext)
   const [cacheEntries, setCacheEntries] = useState<Map<string, CachedEpisodeEntry>>(new Map())
@@ -225,15 +230,23 @@ function PlayerSession({
   const promoteTriedRef = useRef<Set<string>>(new Set())
   const noticeRef = useRef<(text: string) => void>(() => {})
   const cacheCurrentRef = useRef<() => void>(() => {})
+  /** 控制条里的「画中画」：openPip 要读播放器的 position()，只能等实例建好后定义，这里转一手 */
+  const openPipRef = useRef<() => void>(() => {})
   /** 投屏开始时暂停 / 结束回位用的播放器方法：hook 先建立，播放器创建后再填进来 */
   const playbackRef = useRef<{
     pause: () => void
     resume: () => void
+    /** 画中画开始：暂停 + 停掉分片加载 */
+    suspend: () => void
+    /** 画中画结束：恢复加载并按位置续播 */
+    restore: (seconds: number) => void
     seekTo: (seconds: number) => void
     position: () => number
   }>({
     pause: () => {},
     resume: () => {},
+    suspend: () => {},
+    restore: () => {},
     seekTo: () => {},
     position: () => 0
   })
@@ -444,6 +457,8 @@ function PlayerSession({
     playUrl = resolvedLocalUrl
   }
   const preparing = phase === 'ready' && !playUrl && !playError
+  /** 当前这一集正在画中画里播：本地画面盖黑、分片加载也停着 */
+  const pipOpen = Boolean(playUrl && pipUrl === playUrl)
 
   const cacheChip = useMemo(() => {
     if (!currentCache) return null
@@ -572,33 +587,95 @@ function PlayerSession({
     notice: (text) => noticeRef.current(text)
   })
 
-  const { retry, notice, switchSource, position, pause, resume, seekTo, controls, hudHost } =
-    useArtPlayer({
-      containerRef: stageRef,
-      // 重试 / 重新加载时旧剧集还在，先别把播放器拆掉，等新数据到了再切
-      url: playUrl,
-      poster: detail?.pic,
-      accent,
-      onEnded: goNext,
-      onError: (message) => setPlayError(message),
-      onEpisodes,
-      onCache: () => cacheCurrentRef.current(),
-      onCast: cast.toggle
-    })
+  const {
+    retry,
+    notice,
+    switchSource,
+    position,
+    pause,
+    resume,
+    seekTo,
+    suspend,
+    restore,
+    controls,
+    hudHost
+  } = useArtPlayer({
+    containerRef: stageRef,
+    // 重试 / 重新加载时旧剧集还在，先别把播放器拆掉，等新数据到了再切
+    url: playUrl,
+    poster: detail?.pic,
+    accent,
+    onEnded: goNext,
+    onError: (message) => setPlayError(message),
+    onEpisodes,
+    onCache: () => cacheCurrentRef.current(),
+    onCast: cast.toggle,
+    // 走 ref 转一次：openPip 依赖播放器自己的 position()，只能在实例建好之后定义
+    onPip: () => openPipRef.current()
+  })
 
   useEffect(() => {
     noticeRef.current = notice
   }, [notice])
 
-  // 把播放器方法交给投屏 hook：投屏开始暂停本地，停投时按电视位置回位再继续
+  /**
+   * 画中画：开应用自己的置顶小窗（浏览器原生画中画顶部只会显示页面来源，改不了文案）。
+   * 开小窗之前先暂停本地；小窗开起来之后再把本地整路停下来（suspend：暂停 + 停分片），
+   * 画面由 `.is-pip-open` 盖黑——小窗播的就是同一路流，这边再下分片只是白占带宽。
+   */
+  const openPip = useCallback((): void => {
+    if (!playUrl || !episode) return
+    // 正在投屏时本地已经暂停，再开小窗就成了两边各播一份
+    if (cast.state.active) return
+    const at = position()?.currentTime ?? 0
+    playbackRef.current.pause()
+    window.api.pip
+      .open({ url: playUrl, type: 'm3u8', title, episode: episodeName, position: at })
+      .then((result) => {
+        if (!result.ok) {
+          playbackRef.current.resume()
+          noticeRef.current('打开画中画失败')
+          return
+        }
+        setPipUrl(playUrl)
+        playbackRef.current.suspend()
+      })
+      .catch(() => {
+        playbackRef.current.resume()
+        noticeRef.current('打开画中画失败')
+      })
+  }, [playUrl, episode, position, title, episodeName, cast.state.active])
+
+  useEffect(() => {
+    openPipRef.current = openPip
+  }, [openPip])
+
+  // 画中画关掉（含直接关窗）：恢复本地加载，按小窗里的位置接着播
+  useEffect(() => {
+    return window.api.pip.onClosed(({ position: at }) => {
+      setPipUrl(null)
+      playbackRef.current.restore(at)
+    })
+  }, [])
+
+  // 换集 / 换片 / 离开播放页：先把小窗静默收掉，别两边同时出声
+  useEffect(() => {
+    return () => {
+      void window.api.pip.close({ notify: false })
+    }
+  }, [playUrl])
+
+  // 把播放器方法交给投屏 / 画中画：开始暂停本地，结束时按对方位置回位再继续
   useEffect(() => {
     playbackRef.current = {
       pause,
       resume,
+      suspend,
+      restore,
       seekTo,
       position: () => position()?.currentTime ?? 0
     }
-  }, [pause, resume, seekTo, position])
+  }, [pause, resume, suspend, restore, seekTo, position])
 
   /**
    * 强制刷新：绕过详情缓存，重新向这个视频的所有来源站点要一次详情，
@@ -824,8 +901,11 @@ function PlayerSession({
       />
 
       <div className={`player-body${line && panelOpen ? ' has-panel' : ''}`}>
-        {/* is-cast-open：投屏面板打开期间把控制条钉住（见 player.css），不跟着指针跑到面板上就收起 */}
-        <section className={`player-stage${cast.open ? ' is-cast-open' : ''}`}>
+        {/* is-cast-open：投屏面板打开期间把控制条钉住（见 player.css），不跟着指针跑到面板上就收起；
+            is-pip-open：画中画在播，本地画面盖黑、也不再下分片 */}
+        <section
+          className={`player-stage${cast.open ? ' is-cast-open' : ''}${pipOpen ? ' is-pip-open' : ''}`}
+        >
           {/* ArtPlayer 的挂载点：尺寸由外层 section 决定 */}
           <div className="player-stage-art" ref={stageRef} />
 
@@ -929,6 +1009,16 @@ function PlayerSession({
               onStart={(device) => void cast.start(device)}
             />
           )}
+
+          {/* 画中画在播：本地这一路停着，画面停在最后一帧，这层提示说明声音 / 画面去哪儿了 */}
+          {pipOpen && (
+            <div className="player-pip-hint" role="status">
+              <div className="player-pip-hint-card">
+                <p className="player-pip-hint-title">正在画中画播放</p>
+                <p className="player-pip-hint-text">关掉小窗后从这里接着播</p>
+              </div>
+            </div>
+          )}
         </section>
 
         {line && panelOpen && (
@@ -979,18 +1069,32 @@ function LocalSession({
   accent: string
 }): React.JSX.Element {
   const [playError, setPlayError] = useState('')
+  /**
+   * 画中画占着的是哪个地址（本机文件就是这个 fileUrl）：和当前地址一致才算「本地这一路停着」。
+   * 用地址而不是布尔量，换片时状态自动失效，不用在 effect 里 setState 清它。
+   */
+  const [pipUrl, setPipUrl] = useState<string | null>(null)
+  const pipOpen = Boolean(payload.fileUrl && pipUrl === payload.fileUrl)
   const stageRef = useRef<HTMLDivElement>(null)
+  /** 控制条里的「画中画」：openPip 要读播放器的 position()，只能等实例建好后定义，这里转一手 */
+  const openPipRef = useRef<() => void>(() => {})
   const title = payload.title?.trim() || payload.fileName?.trim() || '本机视频'
   const episode = payload.episodeName?.trim() ?? ''
   const hls = payload.hls === true
   const playbackRef = useRef<{
     pause: () => void
     resume: () => void
+    /** 画中画开始：暂停 + 停掉分片加载 */
+    suspend: () => void
+    /** 画中画结束：恢复加载并按位置续播 */
+    restore: (seconds: number) => void
     seekTo: (seconds: number) => void
     position: () => number
   }>({
     pause: () => {},
     resume: () => {},
+    suspend: () => {},
+    restore: () => {},
     seekTo: () => {},
     position: () => 0
   })
@@ -1018,24 +1122,71 @@ function LocalSession({
     notice: () => {}
   })
 
-  const { retry, pause, resume, seekTo, position, hudHost } = useArtPlayer({
+  const { retry, pause, resume, seekTo, suspend, restore, position, hudHost } = useArtPlayer({
     containerRef: stageRef,
     url: payload.fileUrl,
     type: hls ? 'm3u8' : 'auto',
     accent,
     showEpisodes: false,
     onError: (message) => setPlayError(message),
-    onCast: payload.downloadId ? cast.toggle : undefined
+    onCast: payload.downloadId ? cast.toggle : undefined,
+    onPip: () => openPipRef.current()
   })
 
   useEffect(() => {
     playbackRef.current = {
       pause,
       resume,
+      suspend,
+      restore,
       seekTo,
       position: () => position()?.currentTime ?? 0
     }
-  }, [pause, resume, seekTo, position])
+  }, [pause, resume, suspend, restore, seekTo, position])
+
+  /** 画中画：本机文件同样自己开窗（原生画中画顶部只有页面来源） */
+  const openPip = useCallback((): void => {
+    if (!payload.fileUrl) return
+    const at = position()?.currentTime ?? 0
+    playbackRef.current.pause()
+    window.api.pip
+      .open({
+        url: payload.fileUrl,
+        type: hls ? 'm3u8' : 'auto',
+        title,
+        episode,
+        position: at
+      })
+      .then((result) => {
+        if (!result.ok) {
+          playbackRef.current.resume()
+          return
+        }
+        // 小窗已经开始加载 / 播放：本地整路停下来，画面盖黑
+        setPipUrl(payload.fileUrl ?? null)
+        playbackRef.current.suspend()
+      })
+      .catch(() => playbackRef.current.resume())
+  }, [payload.fileUrl, hls, title, episode, position])
+
+  useEffect(() => {
+    openPipRef.current = openPip
+  }, [openPip])
+
+  // 小窗关掉：恢复本地加载，按它带回来的位置接着播
+  useEffect(() => {
+    return window.api.pip.onClosed(({ position: at }) => {
+      setPipUrl(null)
+      playbackRef.current.restore(at)
+    })
+  }, [])
+
+  // 离开播放页（换片 / 关窗）：静默收掉小窗
+  useEffect(() => {
+    return () => {
+      void window.api.pip.close({ notify: false })
+    }
+  }, [])
 
   const retryPlayback = (): void => {
     setPlayError('')
@@ -1047,8 +1198,10 @@ function LocalSession({
       <PlayerTitleBar title={title} episode={episode} countLabel={hls ? '离线缓存' : '本机文件'} />
 
       <div className="player-body">
-        {/* 下载中心播缓存包时也有同一块投屏面板，钉住控制条的规则一样 */}
-        <section className={`player-stage${cast.open ? ' is-cast-open' : ''}`}>
+        {/* 下载中心播缓存包时也有同一块投屏面板，钉住控制条的规则一样；画中画期间同样盖黑 */}
+        <section
+          className={`player-stage${cast.open ? ' is-cast-open' : ''}${pipOpen ? ' is-pip-open' : ''}`}
+        >
           <div className="player-stage-art" ref={stageRef} />
 
           {!cast.state.active && <PlayerHud host={hudHost} title={title} episode={episode} />}
@@ -1082,6 +1235,16 @@ function LocalSession({
               onClose={cast.close}
               onStart={(device) => void cast.start(device)}
             />
+          )}
+
+          {/* 画中画在播：本地这一路停着，画面停在最后一帧，这层提示说明声音 / 画面去哪儿了 */}
+          {pipOpen && (
+            <div className="player-pip-hint" role="status">
+              <div className="player-pip-hint-card">
+                <p className="player-pip-hint-title">正在画中画播放</p>
+                <p className="player-pip-hint-text">关掉小窗后从这里接着播</p>
+              </div>
+            </div>
           )}
         </section>
       </div>

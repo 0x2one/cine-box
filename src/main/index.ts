@@ -59,6 +59,7 @@ import type {
   LanVideoCard
 } from './lan/lan-types'
 import { createPlayerWindowManager } from './player-window'
+import { createPipWindowManager, type PipWindowManager } from './pip-window'
 import { createNetworkManager } from './network/network-manager'
 import { isValidProxyEndpoint, normalizeNetworkSettings } from './network/network-types'
 import type {
@@ -217,14 +218,25 @@ const updater = createUpdater(sendToRenderer, () => appSettingsStore.get().autoD
 const cacheManager = createCacheManager()
 /** 投屏服务在 lanCache 之后创建；播放窗关闭时要能停掉它，所以先留一个引用 */
 let castService: CastService | null = null
+/** 画中画小窗在播放窗之后创建；播放窗关掉时要跟着收掉，所以也先留一个引用 */
+let pipWindows: PipWindowManager | null = null
 // 播放页跑在独立的无边框暗色窗口里，不复用主窗口（IPC 由它自己注册）
 const playerWindows = createPlayerWindowManager({
   preload: join(__dirname, '../preload/index.js'),
   icon,
-  // 播放窗关掉就停投，不然电视会一直播下去
+  // 播放窗关掉就停投、收画中画，不然电视 / 小窗会一直播下去
   onClosed: () => {
+    pipWindows?.close({ notify: false })
     void castService?.stop()
   }
+})
+pipWindows = createPipWindowManager({
+  preload: join(__dirname, '../preload/index.js'),
+  icon,
+  // 小窗关掉（点了关闭 / 直接关窗）就把位置交回播放页续播
+  onClosed: ({ position }) => playerWindows.notifyPipClosed(position),
+  // 「回到播放器」：把小窗收起后把播放窗拉到前面
+  onReturn: () => playerWindows.focus()
 })
 
 function sendToRenderer(channel: string, ...args: unknown[]): void {

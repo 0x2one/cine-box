@@ -27,6 +27,34 @@ const api = {
       }
     }
   },
+  /** 画中画小窗：自己的置顶窗口，标题条写片名 + 集数（浏览器原生画中画改不了那颗来源标签） */
+  pip: {
+    open: (input: PipOpenInput): Promise<{ ok: boolean; error?: string }> =>
+      ipcRenderer.invoke('pip:open', input),
+    /** 关掉小窗；position 交回播放页续播，notify: false 表示只关窗不续播 */
+    close: (input: PipCloseInput): Promise<void> => ipcRenderer.invoke('pip:close', input),
+    /** 小窗挂载时取当前载荷 */
+    payload: (): Promise<PipPayload | null> => ipcRenderer.invoke('pip:payload'),
+    /** 小窗里的播放位置：被 Alt+F4 关掉时主进程只能靠它把进度带回去 */
+    report: (position: number): void => ipcRenderer.send('pip:position', position),
+    onLoad: (callback: (payload: PipPayload) => void): (() => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, payload: PipPayload): void =>
+        callback(payload)
+      ipcRenderer.on('pip:load', handler)
+      return () => {
+        ipcRenderer.removeListener('pip:load', handler)
+      }
+    },
+    /** 播放页：小窗关了，按带回来的位置续播 */
+    onClosed: (callback: (info: { position: number }) => void): (() => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, info: { position: number }): void =>
+        callback(info)
+      ipcRenderer.on('pip:closed', handler)
+      return () => {
+        ipcRenderer.removeListener('pip:closed', handler)
+      }
+    }
+  },
   appearance: {
     get: (): Promise<PlayerAppearance | null> => ipcRenderer.invoke('appearance:get'),
     set: (value: PlayerAppearance): Promise<void> => ipcRenderer.invoke('appearance:set', value),

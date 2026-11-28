@@ -78,6 +78,47 @@ interface PlayerApi {
 }
 
 /**
+ * 画中画小窗：应用自己的置顶小窗口（浏览器原生画中画顶部那颗来源标签是 Chromium 画的，
+ * 开发时是 localhost:5173、打包后是 file://，页面改不了，所以改成自己开窗写片名 + 集数）。
+ */
+interface PipOpenInput {
+  /** 可播地址：在线 m3u8 / 本机缓存包（127.0.0.1）/ cine-file:// 本机文件 */
+  url: string
+  /** m3u8 走 hls.js；auto 交给 <video> 原生解码（本机 mp4） */
+  type: 'm3u8' | 'auto'
+  title: string
+  /** 当前播放的集数，空串就不显示那颗胶囊 */
+  episode?: string
+  /** 从主播放器切过去的播放位置（秒） */
+  position?: number
+}
+
+interface PipPayload extends PipOpenInput {
+  /** 每次推新载荷都递增：画中画页靠它重新起播 */
+  token: number
+}
+
+interface PipCloseInput {
+  /** 关窗时小窗里的播放位置，交回主播放器续播 */
+  position?: number
+  /** 关掉之后把播放窗拉到前面（「回到播放器」） */
+  focusPlayer?: boolean
+  /** 只关窗、不通知播放页续播（换集 / 换片 / 播放窗关闭时用） */
+  notify?: boolean
+}
+
+interface PipApi {
+  open: (input: PipOpenInput) => Promise<{ ok: boolean; error?: string }>
+  close: (input: PipCloseInput) => Promise<void>
+  payload: () => Promise<PipPayload | null>
+  /** 小窗里的播放位置：窗口被系统关掉时主进程靠它把进度带回去 */
+  report: (position: number) => void
+  onLoad: (callback: (payload: PipPayload) => void) => () => void
+  /** 播放页：小窗关了，按带回来的位置续播 */
+  onClosed: (callback: (info: { position: number }) => void) => () => void
+}
+
+/**
  * 播放窗需要跟随的外观：播放页固定深色（不跟主窗口明暗模式），
  * 跟着主窗口选中的主题配色走深色那一份，再叠加强调色；窗口底色由主进程固定成深色。
  */
@@ -1801,6 +1842,7 @@ interface DownloadsApi {
 interface Api {
   app: AppApi
   player: PlayerApi
+  pip: PipApi
   appearance: AppearanceApi
   settings: SettingsApi
   downloads: DownloadsApi

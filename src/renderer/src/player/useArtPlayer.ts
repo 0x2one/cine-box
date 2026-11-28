@@ -53,6 +53,25 @@ const CAST_ICON =
   '<path d="M1.6 8.9A9.9 9.9 0 0 1 11.5 18.8L9.7 18.8A8.1 8.1 0 0 0 1.6 10.7Z" fill="currentColor"/>' +
   '</svg>'
 
+/**
+ * 控制条「快退 / 快进」的图标：一圈逆 / 顺时针的箭头（Feather 的 rotate-ccw / rotate-cw），
+ * 画布 22×22 与自带控件一致。秒数写在按钮 tooltip 里（「快退 15 秒」）——20px 下把数字塞进
+ * 图标里会糊成一团，画中画小窗的控制条还会缩到 20px。
+ * 每个 path 自己写 fill="none"：ArtPlayer 注入的 `.art-video-player svg{fill:…}`
+ * 会盖掉 `<svg fill="none">` 上的表现属性，一被填实就成了两块实心饼。
+ */
+const SEEK_BACK_ICON =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">' +
+  '<polyline points="1 4 1 10 7 10" fill="none"/>' +
+  '<path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10" fill="none"/>' +
+  '</svg>'
+
+const SEEK_FORWARD_ICON =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">' +
+  '<polyline points="23 4 23 10 17 10" fill="none"/>' +
+  '<path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" fill="none"/>' +
+  '</svg>'
+
 function readVolume(): number {
   const stored = Number(localStorage.getItem(VOLUME_KEY))
   return Number.isFinite(stored) && stored >= 0 && stored <= 1 ? stored : 0.8
@@ -89,6 +108,20 @@ export interface UseArtPlayerOptions {
   onCache?: () => void
   /** 控制条「投屏」：不传就不挂这颗按钮 */
   onCast?: () => void
+  /** 控制条「画中画」：不传就不挂这颗按钮（画中画小窗自己就不挂） */
+  onPip?: () => void
+  /**
+   * 画中画小窗用：控制条只留播放 / 时间 / 音量 / 进度，
+   * 不要全屏、画中画、设置、倍速、画面比例这些（480px 宽塞不下，也没意义）。
+   */
+  compact?: boolean
+  /** 起播位置（秒）：画中画从主播放器切过去时接着播，而不是从 0 开始 */
+  startAt?: number
+  /**
+   * 控制条右下的「快退 / 快进」步长（秒）：传 15 就挂这两颗按钮。
+   * 主播放器靠键盘左右键，不用挂；画中画小窗没有键盘热键，才需要点得动。
+   */
+  seekStep?: number
 }
 
 /**
@@ -123,6 +156,13 @@ export interface ArtPlayerHandle {
   resume: () => void
   /** 跳转到指定秒数（停投时按电视位置续上） */
   seekTo: (seconds: number) => void
+  /**
+   * 画中画开始：本地暂停并把 HLS 的分片加载停掉。
+   * 小窗播的就是同一路流，这边继续下分片只是白占带宽（画面由页面盖黑）。
+   */
+  suspend: () => void
+  /** 画中画结束：恢复分片加载，按小窗带回来的位置继续 */
+  restore: (seconds: number) => void
   /** 控制条显隐：面板收起时那颗开合按钮跟着它一起隐身 */
   controls: PlayerControlsState
   /** 全屏 HUD 的挂载点（播放器元素内部的一个 div，创建实例时挂上去） */
@@ -145,7 +185,11 @@ export function useArtPlayer({
   onEpisodes,
   showEpisodes = true,
   onCache,
-  onCast
+  onCast,
+  onPip,
+  compact = false,
+  startAt,
+  seekStep
 }: UseArtPlayerOptions): ArtPlayerHandle {
   const artRef = useRef<Artplayer | null>(null)
   const urlRef = useRef(url)
@@ -156,8 +200,18 @@ export function useArtPlayer({
   const episodesRef = useRef(onEpisodes)
   const cacheRef = useRef(onCache)
   const castRef = useRef(onCast)
+  const pipRef = useRef(onPip)
   const typeRef = useRef(type)
   const showEpisodesRef = useRef(showEpisodes)
+  /** 起播位置只在创建实例时用一次，之后换集不再套用 */
+  const startAtRef = useRef(startAt)
+  /** 快退 / 快进的步长：创建实例时随按钮注册，之后不变 */
+  const seekStepRef = useRef(seekStep)
+  /**
+   * 画中画期间本地这一路是「挂起」的：分片加载停了，任何把它播起来的尝试（点控制条、
+   * 键盘热键、代码里调 play）都直接按回去——缓冲区还有几十秒，不拦的话能硬播一段再卡住。
+   */
+  const suspendedRef = useRef(false)
   /**
    * 已经交给播放器的地址。不能拿 art.url 比：hls.js 会把 video.src 换成 blob:，
    * 创建完那一刻 art.url 永远不等于 m3u8，直接比会把同一集再切一次。
@@ -194,6 +248,7 @@ export function useArtPlayer({
     episodesRef.current = onEpisodes
     cacheRef.current = onCache
     castRef.current = onCast
+    pipRef.current = onPip
     typeRef.current = type
     showEpisodesRef.current = showEpisodes
   })
@@ -218,21 +273,25 @@ export function useArtPlayer({
       volume: readVolume(),
       autoSize: false,
       autoMini: false,
-      // 播放窗本身就是一个独立窗口，网页全屏会跟自绘标题栏打架，只保留原生全屏
-      fullscreen: true,
+      // 播放窗本身就是一个独立窗口，网页全屏会跟自绘标题栏打架，只保留原生全屏。
+      // compact（画中画小窗）里全屏 / 设置 / 倍速 / 画面比例都没意义，只留最基础的控件。
+      fullscreen: !compact,
       fullscreenWeb: false,
-      pip: true,
-      setting: true,
-      playbackRate: true,
-      aspectRatio: true,
+      // 画中画也换成自己的：浏览器的原生画中画顶部只会显示页面来源，改不了文案
+      pip: false,
+      setting: !compact,
+      playbackRate: !compact,
+      aspectRatio: !compact,
       screenshot: false,
-      hotkey: true,
+      hotkey: !compact,
       // 控制条自动收起时不再在底部留一条细进度线
       miniProgressBar: false,
       backdrop: true,
       playsInline: true,
       airplay: false,
-      autoPlayback: true,
+      // ArtPlayer 的「上次看到 … 跳转播放」：小窗里不要，位置由画中画载荷的 startAt 决定，
+      // 再弹一条按 localStorage 记忆的提示只会和主播放器打架
+      autoPlayback: !compact,
       moreVideoAttr: { preload: 'auto' },
       // 自定义图标挂在 ArtPlayer 的 icons 上，取出来是带 .art-icon 的元素
       icons: {
@@ -240,12 +299,20 @@ export function useArtPlayer({
         cache: CACHE_ICON,
         cast: CAST_ICON
       },
-      cssVar: {
-        '--art-control-height': '42px',
-        '--art-control-icon-size': '24px',
-        '--art-progress-height': '4px',
-        '--art-border-radius': '6px'
-      },
+      // 小窗只有 480px 宽，控制条整体收一档，不然进度条和按钮挤成一团
+      cssVar: compact
+        ? {
+            '--art-control-height': '34px',
+            '--art-control-icon-size': '20px',
+            '--art-progress-height': '3px',
+            '--art-border-radius': '6px'
+          }
+        : {
+            '--art-control-height': '42px',
+            '--art-control-icon-size': '24px',
+            '--art-progress-height': '4px',
+            '--art-border-radius': '6px'
+          },
       customType: {
         m3u8(video, sourceUrl, art) {
           const previous = art.hls as Hls | undefined
@@ -367,7 +434,58 @@ export function useArtPlayer({
       }))
     }
 
+    // 控制条「画中画」：开应用自己的置顶小窗（不用浏览器的原生画中画，那颗来源标签改不了）
+    if (pipRef.current && !compact) {
+      instance.controls.add((art) => ({
+        name: 'cinebox-pip',
+        html: art.icons.pip,
+        position: 'right',
+        index: 27,
+        tooltip: '画中画',
+        click: () => pipRef.current?.()
+      }))
+    }
+
+    // 从主播放器切进画中画时接着播：等元数据到了再 seek，早了会被 clamp 回 0
+    const startFrom = startAtRef.current ?? 0
+    if (startFrom > 1) {
+      instance.once('video:loadedmetadata', () => {
+        if (artRef.current !== instance) return
+        instance.currentTime = startFrom
+      })
+    }
+
+    // 控制条右下的「快退 / 快进」：画中画小窗没有键盘热键，只能靠这两颗按钮退 15 秒
+    const step = seekStepRef.current ?? 0
+    if (step > 0) {
+      const seekBy = (delta: number): void => {
+        const duration = instance.duration
+        const target = instance.currentTime + delta
+        instance.currentTime = Math.max(0, duration > 0 ? Math.min(target, duration) : target)
+      }
+      instance.controls.add({
+        name: 'cinebox-seek-back',
+        html: SEEK_BACK_ICON,
+        position: 'right',
+        index: 10,
+        tooltip: `快退 ${step} 秒`,
+        click: () => seekBy(-step)
+      })
+      instance.controls.add({
+        name: 'cinebox-seek-forward',
+        html: SEEK_FORWARD_ICON,
+        position: 'right',
+        index: 11,
+        tooltip: `快进 ${step} 秒`,
+        click: () => seekBy(step)
+      })
+    }
+
     instance.on('video:ended', () => endedRef.current?.())
+    // 挂起期间（画中画在播）不允许本地这一路再播起来
+    instance.on('video:play', () => {
+      if (suspendedRef.current) instance.pause()
+    })
     instance.on('video:volumechange', () => {
       localStorage.setItem(VOLUME_KEY, String(instance.volume))
       localStorage.setItem(MUTED_KEY, instance.muted ? '1' : '0')
@@ -387,7 +505,7 @@ export function useArtPlayer({
       appliedRef.current = null
       instance.destroy(true)
     }
-  }, [containerRef, hasUrl, generation])
+  }, [containerRef, hasUrl, generation, compact])
 
   // 换集：地址变了就切流，并且按「点了就播」处理（自动连播也走这里）
   useEffect(() => {
@@ -505,6 +623,30 @@ export function useArtPlayer({
     instance.currentTime = Math.max(0, seconds)
   }, [])
 
+  /**
+   * 画中画开始：暂停本地播放器，并让 hls.js 停止拉分片。
+   * stopLoad 只是停掉加载器，缓冲区还在，恢复时 startLoad 能接着下，不用重新起播。
+   */
+  const suspend = useCallback(() => {
+    const instance = artRef.current
+    if (!instance) return
+    suspendedRef.current = true
+    instance.pause()
+    const hls = instance.hls as Hls | undefined
+    hls?.stopLoad()
+  }, [])
+
+  /** 画中画结束：接着下分片、按小窗里的位置续播 */
+  const restore = useCallback((seconds: number) => {
+    const instance = artRef.current
+    if (!instance) return
+    suspendedRef.current = false
+    if (Number.isFinite(seconds) && seconds > 0) instance.currentTime = seconds
+    const hls = instance.hls as Hls | undefined
+    hls?.startLoad()
+    void instance.play().catch(() => {})
+  }, [])
+
   return {
     retry,
     notice,
@@ -513,6 +655,8 @@ export function useArtPlayer({
     pause,
     resume,
     seekTo,
+    suspend,
+    restore,
     controls,
     hudHost
   }

@@ -1,0 +1,239 @@
+/*
+ * 画中画小窗样式：深色、无边框，顶部一条 30px 的标题条写片名 + 集数，
+ * 下面铺满播放器。色板变量由 theme/appearance.ts 的 applyPlayerAppearance 写在 <html> 上。
+ */
+
+:root {
+  --font-sans:
+    'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', 'Hiragino Sans GB',
+    system-ui, sans-serif;
+  --font-mono: 'Cascadia Code', 'JetBrains Mono', Consolas, ui-monospace, monospace;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#pip-root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  cursor: default;
+}
+
+button {
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.pip-app {
+  position: relative;
+  height: 100%;
+  overflow: hidden;
+  background: #000;
+}
+
+/*
+ * 标题条浮在画面上面，不占视频的高度：小窗本来就窄，再切走 30px 画面就更小了。
+ * 下面这层 scrim 专门负责压暗——它比标题条高（56px），渐变才能从 72% 平滑落到 0，
+ * 标题和按钮那一行始终落在够暗的一段里（只靠标题条自己那 30px 做渐变，字压到一半就透明了）。
+ * 整条标题是拖拽区，按钮单独退出拖拽，否则点不到。
+ */
+.pip-scrim {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: 1;
+  height: 56px;
+  background: linear-gradient(to bottom, rgb(0 0 0 / 72%), rgb(0 0 0 / 0));
+  pointer-events: none;
+}
+
+.pip-head {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: 2;
+  display: flex;
+  height: 30px;
+  align-items: center;
+  gap: 7px;
+  /* 右边给两颗按钮让位：它们是独立的一层，压在这条上面 */
+  padding: 0 58px 0 10px;
+  -webkit-app-region: drag;
+}
+
+.pip-title {
+  overflow: hidden;
+  min-width: 0;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  text-overflow: ellipsis;
+  text-shadow: 0 1px 3px rgb(0 0 0 / 55%);
+  white-space: nowrap;
+}
+
+/* 集数跟片名同一套字（不要边框、不要底色），中间一个很淡的分隔点 */
+.pip-episode {
+  flex: none;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  text-shadow: 0 1px 3px rgb(0 0 0 / 55%);
+}
+
+.pip-episode::before {
+  content: '·';
+  margin-right: 6px;
+  color: rgb(255 255 255 / 45%);
+  font-weight: 400;
+}
+
+.pip-head-actions {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  -webkit-app-region: no-drag;
+}
+
+.pip-head-btn {
+  display: flex;
+  width: 22px;
+  height: 22px;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: rgb(255 255 255 / 80%);
+  font-size: 11px;
+  text-shadow: 0 1px 3px rgb(0 0 0 / 55%);
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.pip-head-btn:hover {
+  background: rgb(255 255 255 / 20%);
+  color: #ffffff;
+}
+
+.pip-head-btn.is-close:hover {
+  background: #d94b4b;
+  color: #ffffff;
+}
+
+/*
+ * 播放器铺满整窗（标题条是浮在上面的），视频按 contain 居中。
+ * 必须给它一个自己的层叠上下文（z-index: 0）：ArtPlayer 的 `.art-video` 自带
+ * `z-index: 10`，播放器元素又没建上下文，那个 10 会跑到最外层来，
+ * 结果视频盖在标题条上（文字被画面切掉下半截）。
+ */
+.pip-stage {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  background: #000;
+  /*
+   * 整个画面都可以拖着窗口走：小窗就是拿来看片的，只让顶部那 30px 能拖太别扭。
+   * 真正要点的两块（控制条 / 进度条）退出拖拽，否则点不动。
+   */
+  -webkit-app-region: drag;
+}
+
+.pip-stage .art-controls,
+.pip-stage .art-progress {
+  -webkit-app-region: no-drag;
+}
+
+/*
+ * ArtPlayer 自带的那条提示（启动时会闪一个「播放」）压在标题条上，小窗里又没人用它：
+ * 播放失败走的是自己的 `.pip-error`，这里直接不显示。
+ * 选择器要比 ArtPlayer 注入的 `.art-video-player.art-notice-show .art-notice` 多一层，
+ * 否则同权重、注入更晚的它会把 display 改回去。
+ */
+.pip-app .pip-stage .art-video-player .art-notice {
+  display: none;
+}
+
+/*
+ * 也不要在画面正中留那颗「继续播放」的大按钮：小窗一打开就该直接播，
+ * 暂停 / 继续用控制条自带的那颗就行（跟主播放页的交互一致）。
+ */
+.pip-app .pip-stage .art-video-player .art-mask {
+  display: none;
+}
+
+.pip-stage .art-video {
+  object-fit: contain;
+}
+
+.pip-stage .art-video-player {
+  background: #000;
+}
+
+/*
+ * 控制条上的图标在「进度条细线 → 窗口下沿」之间垂直居中（和主播放页同一套算法，只是矮一档）：
+ * ArtPlayer 的进度条盒子在细线下面自带 6px（5px 内边距 + 1px 偏移），这里再补 2px；
+ * 底边留 8px，上下就都是 8px（细线到下沿 50px，按钮行 34px，正好对半分）。
+ * 选择器要多带一层 `.art-video-player`：ArtPlayer 注入的 `.art-video-player .art-bottom`
+ * 同权重、注入更晚，压不住它。
+ */
+.pip-stage .art-video-player .art-bottom {
+  padding-bottom: 8px;
+}
+
+.pip-stage .art-video-player .art-controls {
+  margin-top: 2px;
+}
+
+.pip-state {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-faint);
+  font-size: 11.5px;
+}
+
+/* 播放失败：压在画面底部的一条提示，不挡住控制条 */
+.pip-error {
+  position: absolute;
+  right: 10px;
+  bottom: 54px;
+  left: 10px;
+  margin: 0;
+  padding: 6px 10px;
+  border-radius: 7px;
+  background: rgb(0 0 0 / 72%);
+  color: #ff9d9d;
+  font-size: 11px;
+  line-height: 1.5;
+  text-align: center;
+  pointer-events: none;
+}

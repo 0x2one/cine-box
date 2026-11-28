@@ -65,6 +65,10 @@ export function createPlayerWindowManager(options: {
   onClosed?: () => void
 }): {
   open: (input: PlayerOpenInput) => PlayerOpenResult
+  /** 画中画关闭：把位置交回播放页，由它 seek 后继续播 */
+  notifyPipClosed: (position: number) => void
+  /** 「回到播放器」：把播放窗拉到前面 */
+  focus: () => void
 } {
   let playerWindow: BrowserWindow | null = null
   let payload: PlayerPayload | null = null
@@ -251,5 +255,19 @@ export function createPlayerWindowManager(options: {
     }
   })
 
-  return { open }
+  return {
+    open,
+    /** 画中画关闭：把位置交回播放页，由它 seek 后继续播 */
+    notifyPipClosed: (position: number) => {
+      if (!playerWindow || playerWindow.isDestroyed()) return
+      playerWindow.webContents.send('pip:closed', { position })
+    },
+    /** 「回到播放器」：把播放窗拉到前面 */
+    focus: () => {
+      if (!playerWindow || playerWindow.isDestroyed()) return
+      if (playerWindow.isMinimized()) playerWindow.restore()
+      playerWindow.show()
+      playerWindow.focus()
+    }
+  }
 }

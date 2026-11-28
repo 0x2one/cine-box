@@ -21,10 +21,12 @@ export default defineConfig({
     plugins: [react(), tailwindcss()],
     build: {
       rollupOptions: {
-        // 主界面与独立播放页是两个入口：播放窗加载 out/renderer/player.html
+        // 主界面、独立播放页、画中画小窗是三个入口：
+        // 播放窗加载 out/renderer/player.html，画中画加载 out/renderer/pip.html
         input: {
           index: resolve('src/renderer/index.html'),
-          player: resolve('src/renderer/player.html')
+          player: resolve('src/renderer/player.html'),
+          pip: resolve('src/renderer/pip.html')
         }
       }
     }
