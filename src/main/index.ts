@@ -87,7 +87,7 @@ import {
 } from './site-store'
 import { createUpdater } from './updater'
 import { createVideoCacheStore } from './video-cache-store'
-import type { DetailSourceRow } from './video-cache-store'
+import type { DetailSourceRow, PicStatsScan } from './video-cache-store'
 import { createVideoCollector } from './video-collector'
 import { createVideoDetailCache } from './video-detail-cache'
 import { resolveWindowSize, WINDOW_MIN_HEIGHT, WINDOW_MIN_WIDTH } from './window-size'
@@ -99,6 +99,7 @@ import {
   type PicCleanProgress,
   type PicCleanStats,
   type PicCleanStatus,
+  type PicSample,
   type SiteSearchTestResult,
   type VideoCollectStartInput,
   type VideoDetailResult,
@@ -333,13 +334,19 @@ function cacheUnavailable(): { ok: false; error: string } {
  */
 const DISPLAY_FEED_TTL = 60 * 1000
 let displayFeed: { at: number; feed: HomeFeed } | null = null
-/** 封面统计的短缓存：一次规则统计要扫全库（11 万部约 260ms），换一批只重算抽样 */
-type PicCounts = Omit<PicCleanStats, 'ok' | 'error' | 'siteId' | 'samples'>
-let picCountsCache: { key: string; at: number; counts: PicCounts } | null = null
+/**
+ * 封面统计的缓存：一次扫描要过一遍全库（52 万部约 1.7 秒，已经不是阻塞式了），
+ * 按来源缓存 30s；样张池跟着缓存一起留着，「换一批」只在池子里轮换。
+ */
+const PIC_STATS_TTL = 30 * 1000
+let picStatsCache: { key: string; at: number; scan: PicStatsScan } | null = null
+/** 每次请求都递增：换来源时旧的那趟扫描自动停下，不在后台白跑 */
+let picStatsRunId = 0
+const inflightPicStats = new Map<string, { runId: number; promise: Promise<PicStatsScan | null> }>()
 
 function invalidateHomeFeed(): void {
   displayFeed = null
-  picCountsCache = null
+  picStatsCache = null
 }
 
 /**
@@ -1503,18 +1510,15 @@ handleIpc(
   }
 )
 
-handleIpc(
-  'videos:detail:source',
-  async (_event, videoId: number, sourceId: number) => {
-    if (!videoCacheReady) return cacheUnavailable()
-    // 18+ 关闭时播放页整页都进不来，这里再挡一次（这个通道也能被 MCP / 控制台调用）
-    if (adultHidden && videoStore.getVideoDetail(Number(videoId))?.adult) {
-      return { ok: false, error: 'ADULT_HIDDEN' }
-    }
-    // 播放页先播已缓存的来源，其余来源按这个接口逐个补详情（不堵住整页渲染）
-    return detailCache.readSource(Number(videoId), Number(sourceId))
+handleIpc('videos:detail:source', async (_event, videoId: number, sourceId: number) => {
+  if (!videoCacheReady) return cacheUnavailable()
+  // 18+ 关闭时播放页整页都进不来，这里再挡一次（这个通道也能被 MCP / 控制台调用）
+  if (adultHidden && videoStore.getVideoDetail(Number(videoId))?.adult) {
+    return { ok: false, error: 'ADULT_HIDDEN' }
   }
-)
+  // 播放页先播已缓存的来源，其余来源按这个接口逐个补详情（不堵住整页渲染）
+  return detailCache.readSource(Number(videoId), Number(sourceId))
+})
 
 handleIpc(
   'videos:detail:refresh',
@@ -1677,48 +1681,88 @@ handleIpc('videos:pics:clean:cancel', () => {
   picsCleanCancelled = true
 })
 
+/** 封面统计的失败结果：形状固定，调用方只要 ok:false 就会显示重试 */
+function picStatsUnavailable(error: string): PicCleanStats {
+  return {
+    ok: false,
+    error,
+    siteId: '',
+    total: 0,
+    covered: 0,
+    stale: 0,
+    empty: 0,
+    manual: 0,
+    sites: [],
+    samples: []
+  }
+}
+
 /**
- * 封面规则统计 + 效果抽样。规则统计扫全库（11 万部约 260ms），按来源缓存 30s；
- * 抽样每次重算（随机换一批），所以「换一批」不需要再等一次全库统计。
+ * 取封面统计：命中缓存直接回；同一个来源已经在扫就复用那一趟；
+ * 换了来源就递增 runId 让旧扫描自己停下。返回 null = 这趟被更新的请求顶掉了。
  */
-handleIpc('videos:pics:stats', (_event, options?: { siteId?: string }): PicCleanStats => {
-  if (!videoCacheReady) {
-    return {
-      ok: false,
-      error: 'CACHE_UNAVAILABLE',
-      siteId: '',
-      total: 0,
-      covered: 0,
-      stale: 0,
-      empty: 0,
-      manual: 0,
-      sites: [],
-      samples: []
+function loadPicStats(siteId: string): Promise<PicStatsScan | null> {
+  const hit =
+    picStatsCache && picStatsCache.key === siteId && Date.now() - picStatsCache.at < PIC_STATS_TTL
+      ? picStatsCache
+      : null
+  if (hit) return Promise.resolve(hit.scan)
+  const running = inflightPicStats.get(siteId)
+  if (running && running.runId === picStatsRunId) return running.promise
+  const runId = ++picStatsRunId
+  const promise = videoStore
+    .scanPicStats(siteId, () => runId !== picStatsRunId)
+    .then((scan) => {
+      if (scan) picStatsCache = { key: siteId, at: Date.now(), scan }
+      return scan
+    })
+    .catch((error) => {
+      console.error('读取封面统计失败', error)
+      return null
+    })
+    .finally(() => {
+      if (inflightPicStats.get(siteId)?.runId === runId) inflightPicStats.delete(siteId)
+    })
+  inflightPicStats.set(siteId, { runId, promise })
+  return promise
+}
+
+/** 从扫描留下的两组池子里挑 8 条：会变的优先，不足再用不变（且不重复）补齐 */
+function pickPicSamples(scan: PicStatsScan): PicSample[] {
+  const pick = (pool: PicSample[], count: number): PicSample[] => {
+    const copy = [...pool]
+    // 洗牌：同一趟扫描的池子也能「换一批」
+    for (let index = copy.length - 1; index > 0; index -= 1) {
+      const swap = Math.floor(Math.random() * (index + 1))
+      ;[copy[index], copy[swap]] = [copy[swap], copy[index]]
     }
+    return copy.slice(0, count)
   }
-  try {
+  const changed = pick(scan.changed, 8)
+  if (changed.length >= 8) return changed
+  // 池子里剩下的不变样张里随机补，别和已经挑出来的重复
+  const used = new Set(changed.map((sample) => sample.videoId))
+  const rest = pick(
+    scan.same.filter((sample) => !used.has(sample.videoId)),
+    8 - changed.length
+  )
+  return [...changed, ...rest]
+}
+
+/**
+ * 封面规则统计 + 效果抽样。扫描本身分批让出主线程（52 万部 1.7 秒），这里只做缓存、
+ * 去重和抽样轮换，所以「换一批」和切换来源都不会再把主进程卡住。
+ */
+handleIpc(
+  'videos:pics:stats',
+  async (_event, options?: { siteId?: string }): Promise<PicCleanStats> => {
+    if (!videoCacheReady) return picStatsUnavailable('CACHE_UNAVAILABLE')
     const siteId = resolvePicRuleSite(options?.siteId)
-    const cache = picCountsCache
-    const hit = cache && cache.key === siteId && Date.now() - cache.at < 30_000 ? cache : null
-    const counts = hit ? hit.counts : videoStore.picStats(siteId)
-    if (!hit) picCountsCache = { key: siteId, at: Date.now(), counts }
-    return { ok: true, siteId, ...counts, samples: videoStore.picSamples(siteId) }
-  } catch (error) {
-    console.error('读取封面统计失败', error)
-    return {
-      ok: false,
-      error: 'DB',
-      siteId: '',
-      total: 0,
-      covered: 0,
-      stale: 0,
-      empty: 0,
-      manual: 0,
-      sites: [],
-      samples: []
-    }
+    const scan = await loadPicStats(siteId)
+    if (!scan) return { ...picStatsUnavailable('DB'), siteId }
+    return { ok: true, siteId, ...scan.counts, samples: pickPicSamples(scan) }
   }
-})
+)
 
 /**
  * 容量页「删除站点数据」：这个站点的来源、只属于它的视频（连人工编辑）、详情文件、

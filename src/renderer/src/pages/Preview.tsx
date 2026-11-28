@@ -413,11 +413,16 @@ function PreviewPanel({
     }
   }, [draftSiteId])
 
+  /**
+   * 打开效果预览：直接用这次统计已经抽好的样张，不在打开那一刻再去要一批——
+   * 主进程每次统计都会从样张池里随机挑 8 条，这里再请求一次只会把刚铺上去的一批
+   * 换成另一批（32 张封面白下两遍），换成「换一批」按钮来手动刷新。
+   */
   const openPreview = (): void => {
     if (cleaning || starting || statsLoading || statsError || !stats) return
     setPreviewSamples(stats.samples ?? [])
+    setPreviewError(false)
     setPreviewOpen(true)
-    void loadPreviewSamples()
   }
 
   const savedLabel = siteLabel(savedSiteId)

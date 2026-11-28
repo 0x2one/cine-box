@@ -45,6 +45,18 @@ export interface SearchWordRow extends CollectSearchWord {
   wordKey: string
 }
 
+/**
+ * 一次封面统计扫描的结果：计数 + 两组样张池。
+ * 池子是一次扫描顺手做蓄水池抽样留下的，「换一批」在池子里轮换，不用再扫全库。
+ */
+export interface PicStatsScan {
+  counts: Omit<PicCleanStats, 'ok' | 'error' | 'siteId' | 'samples'>
+  /** 同步后会变的样张（池子） */
+  changed: PicSample[]
+  /** 封面不变的样张：会变的不足 8 条时用来补齐 */
+  same: PicSample[]
+}
+
 export interface ProgressPatch {
   status?: CollectStatus
   page?: number
@@ -126,10 +138,12 @@ export interface VideoCacheStore {
     onProgress: (progress: PicCleanProgress) => void,
     isCancelled: () => boolean
   ) => Promise<PicCleanResult>
-  /** 封面规则统计：覆盖率、待同步、无封面、人工封面与分站覆盖 */
-  picStats: (siteId: string) => Omit<PicCleanStats, 'ok' | 'error' | 'siteId' | 'samples'>
-  /** 封面效果抽样：当前封面 vs 应用规则后的封面，会变的排在前面 */
-  picSamples: (siteId: string) => PicSample[]
+  /**
+   * 封面规则统计 + 效果抽样：覆盖率、待同步、无封面、人工封面与分站覆盖，
+   * 顺手把「会变 / 不变」两组样张抽出来。分批扫全库、批间让出主线程，
+   * 取消时返回 null。
+   */
+  scanPicStats: (siteId: string, isCancelled: () => boolean) => Promise<PicStatsScan | null>
   writePage: (
     siteId: string,
     items: CollectedVideo[],
@@ -1531,101 +1545,125 @@ FROM collect_progress`)
     return { ok: true, total, changed, skipped, cancelled: false }
   }
 
-  /**
-   * 封面规则统计。规则本身（`resolvePic`）要按每条视频的来源顺序跑，SQL 里用三段
-   * COALESCE 子查询复现：优先站点 → 主来源 → 第一个非空来源。
-   * 本机 11 万部实测 260ms 上下，控制台按来源缓存 30s（见 index.ts），不用加字段。
-   */
-  function picStats(siteId: string): Omit<PicCleanStats, 'ok' | 'error' | 'siteId' | 'samples'> {
-    const connection = database()
-    const row = connection
-      .prepare(
-        `WITH resolved AS (
-           SELECT v.id,
-             COALESCE(e.pic, v.pic) AS current_pic,
-             COALESCE(
-               (SELECT s.pic FROM video_sources s
-                 WHERE s.video_id = v.id AND s.site_id = ? AND s.pic <> '' LIMIT 1),
-               (SELECT s.pic FROM video_sources s
-                 WHERE s.video_id = v.id ORDER BY s.source_ts DESC, s.id ASC LIMIT 1),
-               (SELECT s.pic FROM video_sources s
-                 WHERE s.video_id = v.id AND s.pic <> ''
-                 ORDER BY s.source_ts DESC, s.id ASC LIMIT 1),
-               ''
-             ) AS next_pic,
-             EXISTS(
-               SELECT 1 FROM video_sources s
-               WHERE s.video_id = v.id AND s.site_id = ? AND s.pic <> ''
-             ) AS hit,
-             CASE WHEN e.pic IS NOT NULL AND e.pic <> '' THEN 1 ELSE 0 END AS manual
-           FROM videos v LEFT JOIN video_edits e ON e.video_id = v.id
-         )
-         SELECT COUNT(*) AS total,
-                SUM(hit) AS covered,
-                SUM(CASE WHEN manual = 0 AND current_pic <> next_pic THEN 1 ELSE 0 END) AS stale,
-                SUM(CASE WHEN manual = 0 AND next_pic = '' THEN 1 ELSE 0 END) AS empty,
-                SUM(manual) AS manual
-         FROM resolved`
-      )
-      .get(siteId, siteId) as Record<string, unknown> | undefined
-    const coverage = connection
-      .prepare(
-        `SELECT site_id, COUNT(DISTINCT video_id) AS covered
-         FROM video_sources WHERE pic <> '' GROUP BY site_id`
-      )
-      .all() as Record<string, unknown>[]
-    return {
-      total: num(row?.total),
-      covered: num(row?.covered),
-      stale: num(row?.stale),
-      empty: num(row?.empty),
-      manual: num(row?.manual),
-      sites: coverage.map((item): PicSiteCoverage => ({
-        siteId: text(item.site_id),
-        covered: num(item.covered)
-      }))
-    }
-  }
+  /** 样张池大小：一次统计顺手存下的候选，够「换一批」轮十几轮（每轮 8 条） */
+  const PIC_SAMPLE_POOL = 48
+  /** 一批处理的视频数：52 万部整库扫下来单批 8ms 上下，批间让出不会卡住主进程 */
+  const PIC_STATS_BATCH = 1000
 
-  /** 效果抽样：优先给会变的视频，数量不足时用最近的不变视频补齐；人工封面不参与 */
-  function picSamples(siteId: string): PicSample[] {
-    const rows = database()
-      .prepare(
-        `WITH resolved AS (
-           SELECT v.id, v.name, v.latest_ts,
-             COALESCE(e.pic, v.pic) AS current_pic,
-             COALESCE(
-               (SELECT s.pic FROM video_sources s
-                 WHERE s.video_id = v.id AND s.site_id = ? AND s.pic <> '' LIMIT 1),
-               (SELECT s.pic FROM video_sources s
-                 WHERE s.video_id = v.id ORDER BY s.source_ts DESC, s.id ASC LIMIT 1),
-               (SELECT s.pic FROM video_sources s
-                 WHERE s.video_id = v.id AND s.pic <> ''
-                 ORDER BY s.source_ts DESC, s.id ASC LIMIT 1),
-               ''
-             ) AS next_pic,
-             CASE WHEN e.pic IS NOT NULL AND e.pic <> '' THEN 1 ELSE 0 END AS manual
-           FROM videos v LEFT JOIN video_edits e ON e.video_id = v.id
-         )
-         SELECT id, name, current_pic, next_pic
-         FROM resolved
-         WHERE manual = 0
-         ORDER BY (current_pic <> next_pic) DESC, RANDOM()
-         LIMIT 8`
-      )
-      .all(siteId) as Record<string, unknown>[]
-    return rows.map((row) => {
-      const currentPic = text(row.current_pic)
-      const nextPic = text(row.next_pic)
-      return {
-        videoId: num(row.id),
-        name: text(row.name),
-        currentPic,
-        nextPic,
-        changed: currentPic !== nextPic,
-        manual: false
+  /**
+   * 封面规则统计 + 效果抽样。
+   *
+   * 以前是一条 SQL 一次算完（52 万部的库实测 8.5 秒，主进程整个停住）；现在按 id 游标
+   * 分批扫，每批之间 `setImmediate` 让出，单批 10ms 以内、整库 1.7 秒左右，主进程始终能
+   * 处理别的 IPC。分站覆盖、待同步、无封面都在同一趟里数完，不再额外跑一条全表 GROUP BY。
+   *
+   * 选图规则直接复用 `resolvePic`，和采集 / 同步用的是同一份：以前 SQL 里手写的三段
+   * COALESCE 在主来源没有封面时不会回落到「第一个非空来源」，会算出一批「说会变、同步却不变」
+   * 的视频，这里一并修正。
+   *
+   * 样张用蓄水池抽样各留一池（会变的 / 不变的），`videos:pics:stats` 的「换一批」在池子里
+   * 轮换，不用再 ORDER BY RANDOM() 扫一遍全库（1.2 秒）。
+   */
+  async function scanPicStats(
+    siteId: string,
+    isCancelled: () => boolean
+  ): Promise<PicStatsScan | null> {
+    const connection = database()
+    const batchStmt = connection.prepare(
+      `SELECT v.id, v.name, v.pic, e.pic AS edit_pic
+         FROM videos v LEFT JOIN video_edits e ON e.video_id = v.id
+        WHERE v.id > ?
+        ORDER BY v.id
+        LIMIT ?`
+    )
+    // 按 id 区间取来源：正常的 id 是连续的，区间扫描走 idx_video_sources_video
+    const sourceStmt = connection.prepare(
+      `SELECT video_id, site_id, pic
+         FROM video_sources
+        WHERE video_id >= ? AND video_id <= ?
+        ORDER BY video_id, source_ts DESC, id ASC`
+    )
+    const counts = { total: 0, covered: 0, stale: 0, empty: 0, manual: 0 }
+    const coverage = new Map<string, number>()
+    const changed: PicSample[] = []
+    const same: PicSample[] = []
+    let changedSeen = 0
+    let sameSeen = 0
+
+    const pushSample = (pool: PicSample[], sample: PicSample, seen: number): void => {
+      if (pool.length < PIC_SAMPLE_POOL) {
+        pool.push(sample)
+        return
       }
-    })
+      // 蓄水池抽样：保证池子不是「最前面那几十部」
+      const index = Math.floor(Math.random() * seen)
+      if (index < PIC_SAMPLE_POOL) pool[index] = sample
+    }
+
+    let lastId = 0
+    for (;;) {
+      if (isCancelled()) return null
+      const rows = batchStmt.all(lastId, PIC_STATS_BATCH) as Record<string, unknown>[]
+      if (rows.length === 0) break
+      const firstId = num(rows[0].id)
+      lastId = num(rows[rows.length - 1].id)
+      const sourceRows = sourceStmt.all(firstId, lastId) as Record<string, unknown>[]
+      const grouped = new Map<number, PicSource[]>()
+      for (const row of sourceRows) {
+        const videoId = num(row.video_id)
+        const list = grouped.get(videoId) ?? []
+        list.push({ siteId: text(row.site_id), pic: text(row.pic) })
+        grouped.set(videoId, list)
+      }
+
+      for (const row of rows) {
+        const videoId = num(row.id)
+        const sources = grouped.get(videoId) ?? []
+        const rawEdit = row.edit_pic
+        // 和 SQL 的 COALESCE(e.pic, v.pic) 一致：人工封面（非空）优先，空串也算「改成了空」
+        const hasEdit = typeof rawEdit === 'string'
+        const editPic = hasEdit ? (rawEdit as string) : ''
+        const manual = editPic !== ''
+        const currentPic = hasEdit ? editPic : text(row.pic)
+        const nextPic = resolvePic(sources, siteId)
+        counts.total += 1
+        if (manual) counts.manual += 1
+        const hit = sources.some((source) => source.siteId === siteId && source.pic !== '')
+        if (hit) counts.covered += 1
+        // 分站覆盖：同一部视频在同一站点只算一次（对应原来的 COUNT(DISTINCT video_id)）
+        const seenSites = new Set<string>()
+        for (const source of sources) {
+          if (source.pic === '' || seenSites.has(source.siteId)) continue
+          seenSites.add(source.siteId)
+          coverage.set(source.siteId, (coverage.get(source.siteId) ?? 0) + 1)
+        }
+        if (manual) continue
+        if (currentPic !== nextPic) counts.stale += 1
+        if (nextPic === '') counts.empty += 1
+        const sample: PicSample = {
+          videoId,
+          name: text(row.name),
+          currentPic,
+          nextPic,
+          changed: currentPic !== nextPic,
+          manual: false
+        }
+        if (sample.changed) {
+          changedSeen += 1
+          pushSample(changed, sample, changedSeen)
+        } else {
+          sameSeen += 1
+          pushSample(same, sample, sameSeen)
+        }
+      }
+      // 让出主线程：一批 8ms 上下，别的 IPC、窗口操作能插进来
+      await new Promise<void>((resolve) => setImmediate(resolve))
+    }
+
+    const sites: PicSiteCoverage[] = [...coverage.entries()]
+      .map(([id, covered]) => ({ siteId: id, covered }))
+      .sort((left, right) => right.covered - left.covered)
+    return { counts: { ...counts, sites }, changed, same }
   }
 
   /**
@@ -2645,8 +2683,7 @@ FROM collect_progress`)
     removeSite,
     purgeOrphanVideos,
     cleanPics,
-    picStats,
-    picSamples,
+    scanPicStats,
     writePage,
     listStaleSources,
     deleteSources,
