@@ -1,6 +1,6 @@
 import EpisodePanel from './EpisodePanel'
 import PlayerInfo from './PlayerInfo'
-import type { EpisodeNaming, PlayerLine } from './player-data'
+import type { EpisodeNaming, PlayerLine, PlayerSourceSlot } from './player-data'
 
 export type PlayerPanelTab = 'episodes' | 'info'
 
@@ -13,6 +13,8 @@ interface PlayerPanelProps {
   tab: PlayerPanelTab
   onTab: (tab: PlayerPanelTab) => void
   lines: PlayerLine[]
+  /** 播放源条：可点的线路 + 还在补详情的来源 */
+  slots: PlayerSourceSlot[]
   line: PlayerLine
   onLine: (line: PlayerLine) => void
   episodeIndex: number
@@ -45,6 +47,7 @@ function PlayerPanel({
   tab,
   onTab,
   lines,
+  slots,
   line,
   onLine,
   episodeIndex,
@@ -83,6 +86,7 @@ function PlayerPanel({
         {tab === 'episodes' ? (
           <EpisodePanel
             lines={lines}
+            slots={slots}
             line={line}
             onLine={onLine}
             episodeIndex={episodeIndex}

@@ -308,6 +308,9 @@ const api = {
       videoId: number,
       options?: { autoFetch?: boolean; includeAdult?: boolean }
     ): Promise<VideoDetailResult> => ipcRenderer.invoke('videos:detail', videoId, options),
+    /** 只补一个来源的详情（播放页先起播已缓存的那个来源，其余来源后台补） */
+    detailSource: (videoId: number, sourceId: number): Promise<VideoDetailSourceResult> =>
+      ipcRenderer.invoke('videos:detail:source', videoId, sourceId),
     refreshDetail: (
       videoId: number,
       options?: { force?: boolean; includeAdult?: boolean }

@@ -560,6 +560,16 @@ export interface VideoDetailRefreshResult extends VideoDetailResult {
   failed: number
 }
 
+/**
+ * 播放页按来源补详情：已经有一个来源能播时就先起播，剩下的来源逐个补。
+ * 只回详情本体——来源的元信息（站名、分类、封面候选）由首次详情读取一起带过来了。
+ */
+export interface VideoDetailSourceResult {
+  ok: boolean
+  error?: string
+  detail?: CachedVideoDetail
+}
+
 export interface DetailClearResult {
   ok: boolean
   freedBytes?: number

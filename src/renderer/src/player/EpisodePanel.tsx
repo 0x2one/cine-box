@@ -12,7 +12,8 @@ import {
   DownloadOutlined,
   LoadingOutlined,
   MoreOutlined,
-  SettingOutlined
+  SettingOutlined,
+  WarningOutlined
 } from '@ant-design/icons'
 import {
   analyzeNaming,
@@ -27,7 +28,8 @@ import {
   readEpisodeOrder,
   type EpisodeNaming,
   type EpisodeOrder,
-  type PlayerLine
+  type PlayerLine,
+  type PlayerSourceSlot
 } from './player-data'
 
 /** 每 100 集一个锚点区间：1-100、101-200 … */
@@ -44,6 +46,8 @@ interface EpisodeRange {
 
 interface EpisodePanelProps {
   lines: PlayerLine[]
+  /** 播放源条：已就绪的线路 + 还在补详情 / 补失败的来源 */
+  slots: PlayerSourceSlot[]
   line: PlayerLine
   onLine: (line: PlayerLine) => void
   episodeIndex: number
@@ -101,6 +105,7 @@ function buildRanges(total: number): EpisodeRange[] {
  */
 function EpisodePanel({
   lines,
+  slots,
   line,
   onLine,
   episodeIndex,
@@ -287,7 +292,8 @@ function EpisodePanel({
       strip.removeEventListener('scroll', update)
       observer.disconnect()
     }
-  }, [lines.length])
+    // 来源槽位变了（补上一条线路 / 多了一颗加载中的 chip）就要重量一次溢出
+  }, [slots])
 
   // 切站后把当前 chip 带回可见区。「更多」出现时来源条会变窄，所以 overflow 变化也要重算
   useEffect(() => {
@@ -587,29 +593,54 @@ function EpisodePanel({
             aria-label="播放源"
             onWheel={wheelSources}
           >
-            {lines.map((item) => {
-              const ordinal = lineOrdinal(item, groups)
-              const active = item.key === line.key
-              return (
-                <button
-                  key={item.key}
-                  type="button"
-                  className={`episode-source-chip${active ? ' is-active' : ''}`}
-                  aria-pressed={active}
-                  title={lineName(item, groups)}
-                  onClick={() => {
-                    setMenu(null)
-                    choose(new Set())
-                    setConfirmBulk(false)
-                    onLine(item)
-                  }}
-                >
-                  <span className="episode-source-name">{item.sourceName}</span>
-                  {ordinal > 0 && (
-                    <span className="episode-source-ordinal">{circledNumber(ordinal)}</span>
-                  )}
-                </button>
-              )
+            {slots.flatMap((slot) => {
+              // 详情还没到的来源：占一颗同样的 chip 显示加载状态，补上之后原地变成可点线路
+              if (slot.state !== 'ready') {
+                const loading = slot.state === 'loading'
+                return [
+                  <span
+                    key={`slot-${slot.sourceId}`}
+                    className={`episode-source-chip is-${slot.state}`}
+                    role="status"
+                    title={
+                      loading
+                        ? `正在加载「${slot.sourceName}」的播放源，就绪后可以切换`
+                        : `「${slot.sourceName}」的播放源没取到，可点右上角「强制刷新」重试`
+                    }
+                  >
+                    <span className="episode-source-name">{slot.sourceName}</span>
+                    {loading ? (
+                      <LoadingOutlined className="episode-source-state" />
+                    ) : (
+                      <WarningOutlined className="episode-source-state" />
+                    )}
+                  </span>
+                ]
+              }
+              return slot.lines.map((item) => {
+                const ordinal = lineOrdinal(item, groups)
+                const active = item.key === line.key
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    className={`episode-source-chip${active ? ' is-active' : ''}`}
+                    aria-pressed={active}
+                    title={lineName(item, groups)}
+                    onClick={() => {
+                      setMenu(null)
+                      choose(new Set())
+                      setConfirmBulk(false)
+                      onLine(item)
+                    }}
+                  >
+                    <span className="episode-source-name">{item.sourceName}</span>
+                    {ordinal > 0 && (
+                      <span className="episode-source-ordinal">{circledNumber(ordinal)}</span>
+                    )}
+                  </button>
+                )
+              })
             })}
           </div>
 
@@ -676,31 +707,50 @@ function EpisodePanel({
             <div className="episode-popover is-sources" role="dialog" aria-label="全部播放源">
               <div className="episode-popover-head">播放源</div>
               <div className="episode-source-list">
-                {lines.map((item) => {
-                  const ordinal = lineOrdinal(item, groups)
-                  const active = item.key === line.key
-                  return (
-                    <button
-                      key={item.key}
-                      type="button"
-                      className={`episode-source-item${active ? ' is-active' : ''}`}
-                      aria-pressed={active}
-                      onClick={() => {
-                        setMenu(null)
-                        choose(new Set())
-                        setConfirmBulk(false)
-                        onLine(item)
-                      }}
-                    >
-                      <span className="episode-source-item-name">{item.sourceName}</span>
-                      {ordinal > 0 && (
-                        <span className="episode-source-item-ordinal">
-                          {circledNumber(ordinal)}
+                {slots.flatMap((slot) => {
+                  if (slot.state !== 'ready') {
+                    const loading = slot.state === 'loading'
+                    return [
+                      <div
+                        key={`slot-${slot.sourceId}`}
+                        className={`episode-source-item is-${slot.state}`}
+                        role="status"
+                      >
+                        <span className="episode-source-item-name">{slot.sourceName}</span>
+                        <span className="episode-source-item-count">
+                          {loading ? '加载中…' : '加载失败'}
                         </span>
-                      )}
-                      <span className="episode-source-item-count">{lineCount(item, category)}</span>
-                    </button>
-                  )
+                      </div>
+                    ]
+                  }
+                  return slot.lines.map((item) => {
+                    const ordinal = lineOrdinal(item, groups)
+                    const active = item.key === line.key
+                    return (
+                      <button
+                        key={item.key}
+                        type="button"
+                        className={`episode-source-item${active ? ' is-active' : ''}`}
+                        aria-pressed={active}
+                        onClick={() => {
+                          setMenu(null)
+                          choose(new Set())
+                          setConfirmBulk(false)
+                          onLine(item)
+                        }}
+                      >
+                        <span className="episode-source-item-name">{item.sourceName}</span>
+                        {ordinal > 0 && (
+                          <span className="episode-source-item-ordinal">
+                            {circledNumber(ordinal)}
+                          </span>
+                        )}
+                        <span className="episode-source-item-count">
+                          {lineCount(item, category)}
+                        </span>
+                      </button>
+                    )
+                  })
                 })}
               </div>
             </div>

@@ -1504,6 +1504,19 @@ handleIpc(
 )
 
 handleIpc(
+  'videos:detail:source',
+  async (_event, videoId: number, sourceId: number) => {
+    if (!videoCacheReady) return cacheUnavailable()
+    // 18+ 关闭时播放页整页都进不来，这里再挡一次（这个通道也能被 MCP / 控制台调用）
+    if (adultHidden && videoStore.getVideoDetail(Number(videoId))?.adult) {
+      return { ok: false, error: 'ADULT_HIDDEN' }
+    }
+    // 播放页先播已缓存的来源，其余来源按这个接口逐个补详情（不堵住整页渲染）
+    return detailCache.readSource(Number(videoId), Number(sourceId))
+  }
+)
+
+handleIpc(
   'videos:detail:refresh',
   async (_event, videoId: number, options?: { force?: boolean; includeAdult?: boolean }) => {
     if (!videoCacheReady) return { ...cacheUnavailable(), refreshed: 0, failed: 0 }

@@ -1153,6 +1153,13 @@ interface VideoDetailRefreshResult extends VideoDetailResult {
   failed: number
 }
 
+/** 按来源补详情：只回详情本体，来源元信息由首次详情读取带过来 */
+interface VideoDetailSourceResult {
+  ok: boolean
+  error?: string
+  detail?: CachedVideoDetail
+}
+
 interface DetailClearResult {
   ok: boolean
   freedBytes?: number
@@ -1257,6 +1264,8 @@ interface VideosApi {
     videoId: number,
     options?: { autoFetch?: boolean; includeAdult?: boolean }
   ) => Promise<VideoDetailResult>
+  /** 只补一个来源的详情：播放页先播已缓存的来源，别的来源后台逐个补 */
+  detailSource: (videoId: number, sourceId: number) => Promise<VideoDetailSourceResult>
   refreshDetail: (
     videoId: number,
     options?: { force?: boolean; includeAdult?: boolean }

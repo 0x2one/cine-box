@@ -12,6 +12,7 @@ import type {
   VideoDetailRefreshResult,
   VideoDetailResult,
   VideoDetailSource,
+  VideoDetailSourceResult,
   VideoPlayLine
 } from './video-types'
 
@@ -46,6 +47,11 @@ interface ReadCachedResult {
 export interface VideoDetailCache {
   /** 索引优先：命中读文件，未命中 / 文件丢失时按 autoFetch 决定是否实时抓取 */
   read: (videoId: number, autoFetch: boolean) => Promise<VideoDetailResult>
+  /**
+   * 只补一个来源的详情：播放页拿到「已缓存的那个来源」就先起播，
+   * 缺详情的来源按这个接口在后台逐个补，不堵住整页渲染。
+   */
+  readSource: (videoId: number, sourceId: number) => Promise<VideoDetailSourceResult>
   /** 刷新过期 / 缺失 / 损坏的详情 */
   refresh: (videoId: number, force: boolean) => Promise<VideoDetailRefreshResult>
   clear: (siteId?: string) => Promise<DetailClearResult>
@@ -249,6 +255,8 @@ export function createVideoDetailCache(options: {
   void fs.rm(trashDir, { recursive: true, force: true }).catch(() => {})
   const inflightRead = new Map<number, Promise<VideoDetailResult>>()
   const inflightRefresh = new Map<number, Promise<VideoDetailRefreshResult>>()
+  /** 按来源补详情：同一个来源同时只跑一份（播放页会重试、强制刷新也会碰它） */
+  const inflightSource = new Map<number, Promise<VideoDetailSourceResult>>()
   /**
    * 已经 mkdir 过的目录：采集一页 100 条都在同一个站点目录下，逐条 mkdir 白花
    * 100 次系统调用（实测 9ms/页）。清空 / 删站点时把对应项删掉，否则会往删掉的目录里写。
@@ -546,6 +554,28 @@ export function createVideoDetailCache(options: {
     return assemble(videoId, details)
   }
 
+  /**
+   * 按来源补详情：缓存命中就读文件，缺失 / 损坏才抓这一个来源。
+   * 和 read() 的区别是不改整份 VideoDetailResult——播放页已经把来源元信息拿到了，
+   * 只需要把详情并进去、顺手让来源按钮从「加载中」变成可点。
+   */
+  async function readSource(videoId: number, sourceId: number): Promise<VideoDetailSourceResult> {
+    const row = store.getDetailSource(sourceId)
+    if (!row || row.videoId !== videoId) return { ok: false, error: 'NOT_FOUND' }
+    if (row.detailCachedAt !== '' && row.detailPath !== '') {
+      const cached = await readCached(row)
+      if (cached.ok && cached.detail) {
+        if (row.detailError) store.setDetailIndex(row.id, { detailError: '' })
+        return { ok: true, detail: cached.detail }
+      }
+      store.clearDetailIndex(row.id)
+    }
+    const fetched = await fetchSources([{ ...row, detailPath: '', detailCachedAt: '' }])
+    const detail = fetched.details.get(row.id)
+    if (!detail) return { ok: false, error: fetched.failed.get(row.id) ?? 'NETWORK' }
+    return { ok: true, detail }
+  }
+
   async function refresh(videoId: number, force: boolean): Promise<VideoDetailRefreshResult> {
     const existing = store.getVideoDetail(videoId)
     if (!existing) return { ok: false, error: 'NOT_FOUND', refreshed: 0, failed: 0 }
@@ -795,6 +825,13 @@ export function createVideoDetailCache(options: {
       if (running) return running
       const promise = refresh(videoId, force).finally(() => inflightRefresh.delete(videoId))
       inflightRefresh.set(videoId, promise)
+      return promise
+    },
+    readSource: (videoId, sourceId) => {
+      const running = inflightSource.get(sourceId)
+      if (running) return running
+      const promise = readSource(videoId, sourceId).finally(() => inflightSource.delete(sourceId))
+      inflightSource.set(sourceId, promise)
       return promise
     },
     clear,

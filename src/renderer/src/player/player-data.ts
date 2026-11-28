@@ -122,6 +122,72 @@ export function groupBySource(lines: PlayerLine[]): PlayerSourceGroup[] {
   return groups
 }
 
+/** 播放页里缺详情的来源：正在补 / 没补上 */
+export interface PendingSource {
+  /** VideoDetailSource.id */
+  id: number
+  /** 站点显示名（chip 上的文字） */
+  name: string
+  state: 'loading' | 'failed'
+}
+
+/**
+ * 播放源条上的一个槽位。播放页只要有一个来源的详情到手就先起播，
+ * 其余来源按 slot 状态显示成「加载中 / 加载失败」的 chip，补上之后就变成可点的线路。
+ */
+export interface PlayerSourceSlot {
+  sourceId: number
+  sourceName: string
+  /** 这个来源已经就绪的 m3u8 线路（一个站有多条线路时才不止一条） */
+  lines: PlayerLine[]
+  state: 'ready' | 'loading' | 'failed'
+}
+
+/**
+ * 按详情里的来源顺序把「可播线路」和「还在补详情的来源」排成一条播放源条。
+ * 顺序跟 detail.sources 一致，所以某个来源补上之后 chip 不会从末尾跳回前面。
+ * 详情已就绪但那一路没有 m3u8（mp4 / flv）的来源照旧不上屏。
+ */
+export function buildSourceSlots(
+  sources: VideoDetailSource[],
+  lines: PlayerLine[],
+  pending: PendingSource[]
+): PlayerSourceSlot[] {
+  const groups = groupBySource(lines)
+  const pendingById = new Map(pending.map((item) => [item.id, item]))
+  const slots: PlayerSourceSlot[] = []
+  const used = new Set<number>()
+  for (const source of sources) {
+    if (used.has(source.id)) continue
+    used.add(source.id)
+    const group = groups.find((item) => item.sourceId === source.id)
+    if (group && group.lines.length > 0) {
+      slots.push({
+        sourceId: source.id,
+        sourceName: group.sourceName,
+        lines: group.lines,
+        state: 'ready'
+      })
+      continue
+    }
+    const mark = pendingById.get(source.id)
+    if (mark) {
+      slots.push({ sourceId: source.id, sourceName: mark.name, lines: [], state: mark.state })
+    }
+  }
+  // 兜底：详情来源列表里找不到对应项的线路也照常上屏（正常不会出现）
+  for (const group of groups) {
+    if (used.has(group.sourceId)) continue
+    slots.push({
+      sourceId: group.sourceId,
+      sourceName: group.sourceName,
+      lines: group.lines,
+      state: 'ready'
+    })
+  }
+  return slots
+}
+
 /** 集数排序：倒序 = 最新一集在前（默认），正序 = 第 1 集在前 */
 export type EpisodeOrder = 'asc' | 'desc'
 

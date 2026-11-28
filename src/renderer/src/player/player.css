@@ -849,6 +849,35 @@ button {
 }
 
 /*
+ * 详情还没到的来源：同一颗 chip 只换内容、不参与点击，hover 也不点亮——
+ * 它现在还不是一条可以切的线路；补上详情之后原地变成正常 chip。
+ */
+.episode-source-chip.is-loading,
+.episode-source-chip.is-failed {
+  cursor: default;
+  color: var(--text-faint);
+}
+
+.episode-source-chip.is-loading:hover {
+  border-color: var(--border);
+  background: transparent;
+  color: var(--text-faint);
+}
+
+.episode-source-chip.is-failed,
+.episode-source-chip.is-failed:hover {
+  border-color: color-mix(in srgb, #f0563e 34%, transparent);
+  background: transparent;
+  color: #d9705f;
+}
+
+.episode-source-state {
+  flex: none;
+  font-size: 10px;
+  line-height: 1;
+}
+
+/*
  * 从按钮上方浮起的小面板：不再贴着分隔线，而是留下 8px 空隙、四角同半径，
  * 靠一层柔和的投影分层，打开时轻轻上浮。
  * `.episode-actions` 的 padding-top 是 10px，所以 18 = 10 + 8：卡片底边比分隔线高 8px。
@@ -1038,6 +1067,31 @@ button {
 
 .episode-source-item.is-active .episode-source-item-count {
   color: color-mix(in srgb, var(--accent) 70%, var(--text-faint));
+}
+
+/* 详情还在补 / 没补上的来源：占一行说明状态，不可点 */
+.episode-source-item.is-loading,
+.episode-source-item.is-failed {
+  cursor: default;
+}
+
+.episode-source-item.is-loading:hover {
+  background: transparent;
+  color: var(--text-muted);
+}
+
+.episode-source-item.is-loading .episode-source-item-count {
+  color: var(--text-faint);
+}
+
+.episode-source-item.is-failed,
+.episode-source-item.is-failed:hover {
+  background: transparent;
+  color: #d9705f;
+}
+
+.episode-source-item.is-failed .episode-source-item-count {
+  color: #d9705f;
 }
 
 .episode-switch {

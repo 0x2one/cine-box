@@ -11,12 +11,14 @@ import PlayerTitleBar from './PlayerTitleBar'
 import {
   analyzeNaming,
   buildLines,
+  buildSourceSlots,
   episodeCountLabel,
   episodeTitle,
   firstEpisodeIndex,
   groupBySource,
   lineName,
   readEpisodeOrder,
+  type PendingSource,
   type PlayerEpisode,
   type PlayerLine
 } from './player-data'
@@ -153,6 +155,20 @@ function initialSelection(
   }
 }
 
+/**
+ * 缺详情的来源：先记成「加载中」，整份抓取跑完还缺的标成「加载失败」。
+ * 来源名用站点显示名，和播放源 chip 上的文字是同一套口径。
+ */
+function missingSources(
+  sources: VideoDetailSource[],
+  state: PendingSource['state']
+): PendingSource[] {
+  return sources
+    .filter((source) => !source.detailAvailable)
+    // 站点已被删掉时 siteName 为空，别拿片名顶上（会和 chip 上的站名混在一起）
+    .map((source) => ({ id: source.id, name: source.siteName || '未知站点', state }))
+}
+
 interface PlayerSessionProps {
   payload: PlayerPayload
   /** 库里的视频 id（本机文件不走这里） */
@@ -193,7 +209,8 @@ function PlayerSession({
   onPanelTab
 }: PlayerSessionProps): React.JSX.Element {
   const [detail, setDetail] = useState<VideoDetail | null>(null)
-  const [lines, setLines] = useState<PlayerLine[]>([])
+  /** 详情里缺详情的来源：播放源条上按「加载中 / 加载失败」显示，补上后变成可点的线路 */
+  const [pendingSources, setPendingSources] = useState<PendingSource[]>([])
   const [lineKey, setLineKey] = useState('')
   const [episodeIndex, setEpisodeIndex] = useState(0)
   const [phase, setPhase] = useState<Phase>('loading')
@@ -251,45 +268,134 @@ function PlayerSession({
     position: () => 0
   })
 
+  /**
+   * 详情加载分两段：
+   * 1. 先只读缓存（autoFetch: false）。只要有一个来源的详情在库里，就立刻渲染播放页并播这个来源，
+   *    缺详情的来源先标成「加载中」，在后台逐个补（每个来源补上就并进详情，播放源 chip 随之可点）。
+   * 2. 一个能播的来源都没有（典型是只有一个来源、详情还没缓存）才走整份抓取，
+   *    保持原来的加载态，等详情写进缓存后再渲染页面、开始播放。
+   */
   useEffect(() => {
     let alive = true
     const requestId = ++detailRequestRef.current
+    /** 这次加载还算不算数：换片 / 重新加载 / 强制刷新之后旧回调都要丢掉 */
+    const current = (): boolean => alive && requestId === detailRequestRef.current
+
+    const failPage = (error?: string): void => {
+      setPhase('error')
+      if (error === 'ADULT_HIDDEN') {
+        setErrorText('该内容已被隐藏')
+        setErrorHint('它被标记为 18+，打开「设置 › 内容 › 显示 18+ 内容」后才能播放')
+      } else {
+        setErrorText(error === 'CACHE_UNAVAILABLE' ? '视频缓存不可用' : '读取视频详情失败')
+        setErrorHint('没有详情缓存时会先抓一次，可以重新加载')
+      }
+    }
+
+    /** 起播：优先播放载荷指定的来源 / 线路 / 集数，没指定就播排序后的第一格 */
+    const start = (video: VideoDetail, built: PlayerLine[]): void => {
+      const selection = initialSelection(built, video, payload)
+      setLineKey(selection.line.key)
+      setEpisodeIndex(selection.episodeIndex)
+      setPhase('ready')
+    }
+
+    /** 补一个来源的详情：成功就并进详情并把 chip 变成可点，失败只把 chip 标成加载失败 */
+    const fillSource = async (source: VideoDetailSource): Promise<void> => {
+      let result: VideoDetailSourceResult
+      try {
+        result = await window.api.videos.detailSource(videoId, source.id)
+      } catch {
+        result = { ok: false }
+      }
+      if (!current()) return
+      if (result.ok && result.detail) {
+        const filled = result.detail
+        setDetail((prev) =>
+          prev
+            ? {
+                ...prev,
+                sources: prev.sources.map((item) =>
+                  item.id === source.id
+                    ? { ...item, detailAvailable: true, detail: filled, detailError: '' }
+                    : item
+                )
+              }
+            : prev
+        )
+        setPendingSources((prev) => prev.filter((item) => item.id !== source.id))
+        return
+      }
+      setPendingSources((prev) =>
+        prev.map((item) => (item.id === source.id ? { ...item, state: 'failed' } : item))
+      )
+    }
+
+    /**
+     * 后台补全部缺详情的来源。并发 3：一部视频通常只有一两个来源，
+     * 但同名合并过的视频可能挂在十几个站上，一次全打出去没必要。
+     */
+    const fillAll = (sources: VideoDetailSource[]): void => {
+      const queue = [...sources]
+      const worker = async (): Promise<void> => {
+        for (;;) {
+          const next = queue.shift()
+          if (!next || !current()) return
+          await fillSource(next)
+        }
+      }
+      void Promise.all([worker(), worker(), worker()])
+    }
+
     window.api.videos
-      .detail(videoId)
-      .then((result) => {
-        if (!alive || requestId !== detailRequestRef.current) return
-        if (!result.ok || !result.video) {
-          setPhase('error')
-          if (result.error === 'ADULT_HIDDEN') {
-            setErrorText('该内容已被隐藏')
-            setErrorHint('它被标记为 18+，打开「设置 › 内容 › 显示 18+ 内容」后才能播放')
-          } else {
-            setErrorText(
-              result.error === 'CACHE_UNAVAILABLE' ? '视频缓存不可用' : '读取视频详情失败'
-            )
-            setErrorHint('没有详情缓存时会先抓一次，可以重新加载')
+      .detail(videoId, { autoFetch: false })
+      .then((quick) => {
+        if (!current()) return
+        if (!quick.ok || !quick.video) {
+          failPage(quick.error)
+          return
+        }
+        const video = quick.video
+        const built = buildLines(video.sources)
+        setDetail(video)
+        if (built.length > 0) {
+          const missing = video.sources.filter((source) => !source.detailAvailable)
+          setPendingSources(missingSources(video.sources, 'loading'))
+          start(video, built)
+          if (missing.length > 0) fillAll(missing)
+          return
+        }
+        // 没有可播来源：退回整份抓取，等详情缓存好再渲染（单来源视频就是这条路径）
+        setPendingSources(missingSources(video.sources, 'loading'))
+        return window.api.videos.detail(videoId).then((full) => {
+          if (!current()) return
+          if (!full.ok || !full.video) {
+            failPage(full.error)
+            return
           }
-          return
-        }
-        const built = buildLines(result.video.sources)
-        setDetail(result.video)
-        setLines(built)
-        if (built.length === 0) {
-          setPhase('error')
-          setErrorText('这个视频没有 m3u8 播放源')
-          setErrorHint('播放页只接受 HLS（.m3u8）格式，mp4 / flv 线路不会出现在这里')
-          return
-        }
-        const selection = initialSelection(built, result.video, payload)
-        setLineKey(selection.line.key)
-        setEpisodeIndex(selection.episodeIndex)
-        setPhase('ready')
+          const fullBuilt = buildLines(full.video.sources)
+          setDetail(full.video)
+          // 整份抓取已经试过所有来源，还缺的就是没补上
+          setPendingSources(missingSources(full.video.sources, 'failed'))
+          if (fullBuilt.length === 0) {
+            // 一个来源的详情都没取到（网络 / 站点问题）和「取到了但没有 m3u8」要分开说
+            const anyDetail = full.video.sources.some((source) => source.detailAvailable)
+            setPhase('error')
+            if (anyDetail) {
+              setErrorText('这个视频没有 m3u8 播放源')
+              setErrorHint('播放页只接受 HLS（.m3u8）格式，mp4 / flv 线路不会出现在这里')
+            } else {
+              setErrorText('没有取到播放源详情')
+              setErrorHint('来源站点还没返回详情，可以重新加载，或用「强制刷新」再要一次')
+            }
+            return
+          }
+          start(full.video, fullBuilt)
+        })
       })
       .catch(() => {
-        if (!alive || requestId !== detailRequestRef.current) return
-        setPhase('error')
-        setErrorText('读取视频详情失败')
-        setErrorHint('检查网络后重新加载')
+        if (!current()) return
+        failPage()
       })
 
     return () => {
@@ -361,12 +467,19 @@ function PlayerSession({
     }
   }, [videoId])
 
+  /** 线路从详情派生：某个来源补上详情后这里自动多出线路，不用另外存一份 */
+  const lines = useMemo(() => (detail ? buildLines(detail.sources) : []), [detail])
   const line = useMemo(
     () => lines.find((item) => item.key === lineKey) ?? lines[0] ?? null,
     [lines, lineKey]
   )
   const episode = line?.episodes[episodeIndex] ?? line?.episodes[0] ?? null
   const groups = useMemo(() => groupBySource(lines), [lines])
+  /** 播放源条：按详情里的来源顺序排，缺详情的来源显示成加载中 / 加载失败 */
+  const sourceSlots = useMemo(
+    () => buildSourceSlots(detail?.sources ?? [], lines, pendingSources),
+    [detail, lines, pendingSources]
+  )
   const lineLabel = line ? lineName(line, groups) : ''
 
   // 集名风格跟着「当前线路所属来源」的分类走：综艺按「期」、电影是「国语 / 正片」这类版本名
@@ -737,6 +850,7 @@ function PlayerSession({
           return
         }
         setDetail(result.video)
+        setPendingSources(missingSources(result.video.sources, 'failed'))
         setPhase('error')
         setErrorText('这个视频没有 m3u8 播放源')
         setErrorHint('已经重新获取全部来源的详情，仍然没有 HLS（.m3u8）线路')
@@ -774,7 +888,8 @@ function PlayerSession({
       }
 
       setDetail(result.video)
-      setLines(built)
+      // 强制刷新已经挨个问过所有来源，还缺详情的直接标成加载失败
+      setPendingSources(missingSources(result.video.sources, 'failed'))
       setLineKey(resolvedLine.key)
       setEpisodeIndex(nextIndex)
       setPhase('ready')
@@ -1026,6 +1141,7 @@ function PlayerSession({
             tab={panelTab}
             onTab={onPanelTab}
             lines={lines}
+            slots={sourceSlots}
             line={line}
             onLine={switchLine}
             episodeIndex={episodeIndex}
