@@ -163,10 +163,12 @@ function missingSources(
   sources: VideoDetailSource[],
   state: PendingSource['state']
 ): PendingSource[] {
-  return sources
-    .filter((source) => !source.detailAvailable)
-    // 站点已被删掉时 siteName 为空，别拿片名顶上（会和 chip 上的站名混在一起）
-    .map((source) => ({ id: source.id, name: source.siteName || '未知站点', state }))
+  return (
+    sources
+      .filter((source) => !source.detailAvailable)
+      // 站点已被删掉时 siteName 为空，别拿片名顶上（会和 chip 上的站名混在一起）
+      .map((source) => ({ id: source.id, name: source.siteName || '未知站点', state }))
+  )
 }
 
 interface PlayerSessionProps {
