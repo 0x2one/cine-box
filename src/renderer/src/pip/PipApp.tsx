@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { CloseOutlined, ExportOutlined } from '@ant-design/icons'
 import { findAccent } from '../theme/appearance'
-import { useArtPlayer } from '../player/useArtPlayer'
+import { useArtPlayer, type PlayerControlsState } from '../player/useArtPlayer'
+
+/**
+ * 多久没动鼠标就把两条操作栏一起收起来（毫秒）。
+ * 比 ArtPlayer 自己的 3 秒稍早一点，让「收」这件事由这里说了算（它只管指针不在控制条上的情况）。
+ */
+const CHROME_IDLE_MS = 2800
 
 /** 播放位置从子组件回传给外层：关窗时要把进度交回主播放器 */
 interface PlaybackRef {
@@ -12,8 +18,8 @@ interface PipStageProps {
   payload: PipPayload
   accent: string
   playbackRef: React.RefObject<PlaybackRef>
-  /** 顶部操作栏跟着控制条一起显隐：这里只把「现在该不该收起」报给外层 */
-  onBarIdle: (idle: boolean) => void
+  /** 把控制条的句柄交给外层：顶部操作栏要跟它同一个开关 */
+  onControls: (controls: PlayerControlsState | null) => void
   onError: (message: string) => void
 }
 
@@ -25,7 +31,7 @@ function PipStage({
   payload,
   accent,
   playbackRef,
-  onBarIdle,
+  onControls,
   onError
 }: PipStageProps): React.JSX.Element {
   const stageRef = useRef<HTMLDivElement>(null)
@@ -46,16 +52,13 @@ function PipStage({
   }, [position, playbackRef])
 
   /*
-   * 顶部那条自绘操作栏跟播放器下方的控制条共用一个开关：ArtPlayer 每次显隐控制条都会发
-   * `control` 事件（`art-control-show`），这里只把结果报给外层。
-   * 订阅放在最靠近播放器的地方，小窗其余部分不用跟着每一次显隐重渲染。
+   * 把控制条的句柄交给外层：小窗的顶部标题条跟它共用一个显隐开关（见下面 PipApp 里的计时）。
+   * 句柄本身是稳定的（`useArtPlayer` 里 useMemo 出来的），换载荷重挂载时才重新交一次。
    */
   useEffect(() => {
-    const sync = (): void => onBarIdle(!controls.visible())
-    // 先对一次现状：播放器刚建好时控制条是显示着的，别让标题条一上来就没了
-    sync()
-    return controls.subscribe(sync)
-  }, [controls, onBarIdle])
+    onControls(controls)
+    return () => onControls(null)
+  }, [controls, onControls])
 
   return <div className="pip-stage" ref={stageRef} />
 }
@@ -64,16 +67,17 @@ function PipStage({
  * 画中画小窗的页面：顶部一条自己画的标题条（片名 + 集数 + 回到播放器 / 关闭），
  * 下面铺满播放器。
  *
- * 这条操作栏跟播放器下方的控制条一起自动收放（`.pip-app.is-idle`）：看片时画面干净，
- * 鼠标一动控制条回来，片名和「回到播放器 / 关闭」也跟着回来；暂停 / 加载时控制条常亮，
- * 操作栏也照常在。
+ * 顶部这条和播放器底部的控制条是同一个开关（`.pip-app.is-idle`）：鼠标一动两条一起亮，
+ * 停手几秒还没暂停就一起收，指针停在哪一条上都是这样——小窗里只留视频最干净。
  *
  * 之所以不用浏览器原生画中画：那颗「来源」标签是 Chromium 画的（开发时是 localhost:5173、
  * 打包后是 file://），页面改不了；自己开窗才能把片名和集数写上去。
  */
 function PipApp({ initialAccent }: { initialAccent: string }): React.JSX.Element {
   const [payload, setPayload] = useState<PipPayload | null>(null)
-  /** 顶部操作栏是否跟着控制条一起收起了 */
+  /** 播放器控制条的句柄：拿到之后才开始跟着它算显隐 */
+  const [controls, setControls] = useState<PlayerControlsState | null>(null)
+  /** 两条操作栏现在是不是收起来了 */
   const [barIdle, setBarIdle] = useState(false)
   const [error, setError] = useState('')
   const playbackRef = useRef<PlaybackRef>({ position: () => 0 })
@@ -93,6 +97,61 @@ function PipApp({ initialAccent }: { initialAccent: string }): React.JSX.Element
       off()
     }
   }, [])
+
+  /*
+   * 两条操作栏（顶部标题条 + 底部控制条）共用一个开关，规则只有一条：
+   * 鼠标一动就都亮起来并重新计时，停手 CHROME_IDLE_MS 还没暂停就都收起来。
+   *
+   * 计时自己做，不能只跟 ArtPlayer 的 `control` 事件：它只在指针不在控制条上时才自动收
+   * （`isHover`），小窗本来就只有巴掌大，指针常常正好停在控制条那一条上，于是控制条永远不收；
+   * 反过来它又会用 `.art-hover` 让控制条在 `control` 事件之外亮着，顶部那条就跟不上，
+   * 出现「下面在、上面没了」。这里统一按「多久没动鼠标」算，两条永远同进同退。
+   */
+  useEffect(() => {
+    if (!controls) return
+    let timer = 0
+
+    const clear = (): void => {
+      if (!timer) return
+      window.clearTimeout(timer)
+      timer = 0
+    }
+    /** 开始计时：到点还在播就收起来（暂停 / 播完时留着，那会儿用户正要操作） */
+    const arm = (): void => {
+      clear()
+      timer = window.setTimeout(() => {
+        timer = 0
+        if (controls.playing()) controls.show(false)
+      }, CHROME_IDLE_MS)
+    }
+    const reveal = (): void => {
+      if (!controls.visible()) controls.show(true)
+    }
+    /** ArtPlayer 自己显隐（暂停 / 缓冲 / 播完 / 它自己的鼠标监听）也走这里 */
+    const sync = (): void => {
+      const shown = controls.visible()
+      setBarIdle(!shown)
+      if (shown) arm()
+      else clear()
+    }
+
+    sync()
+    const off = controls.subscribe(sync)
+
+    const onMove = (): void => {
+      reveal()
+      arm()
+    }
+    // 捕获阶段挂：控制条 / 进度条上的事件也照样收到，不受 ArtPlayer 自己的监听顺序影响
+    window.addEventListener('mousemove', onMove, true)
+    window.addEventListener('mousedown', onMove, true)
+    return () => {
+      off()
+      clear()
+      window.removeEventListener('mousemove', onMove, true)
+      window.removeEventListener('mousedown', onMove, true)
+    }
+  }, [controls])
 
   const title = payload?.title ?? ''
   const episode = payload?.episode ?? ''
@@ -133,7 +192,7 @@ function PipApp({ initialAccent }: { initialAccent: string }): React.JSX.Element
           payload={payload}
           accent={accent}
           playbackRef={playbackRef}
-          onBarIdle={setBarIdle}
+          onControls={setControls}
           onError={setError}
         />
       ) : (

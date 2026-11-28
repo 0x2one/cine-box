@@ -132,6 +132,13 @@ export interface UseArtPlayerOptions {
 export interface PlayerControlsState {
   /** 控制条当前是否可见 */
   visible: () => boolean
+  /** 现在是不是在播（只看暂停 / 播完；缓冲卡顿时仍算在播，那会儿控制条反而该照常收起） */
+  playing: () => boolean
+  /**
+   * 直接收 / 放控制条。画中画小窗自己算空闲时间：ArtPlayer 只在指针不在控制条上时才自动收，
+   * 小窗里指针常常正好停在控制条上，得由页面主动收起来。
+   */
+  show: (visible: boolean) => void
   /** 订阅显隐变化；播放器重建（重试 / 换集重建）后订阅仍然有效，不用重新挂 */
   subscribe: (listener: () => void) => () => void
 }
@@ -222,6 +229,16 @@ export function useArtPlayer({
   const controls = useMemo<PlayerControlsState>(
     () => ({
       visible: () => artRef.current?.controls.show ?? false,
+      // 只在「真的停下了」（暂停 / 播完）时算不播：卡顿缓冲时 art.playing 会变成 false，
+      // 那时候控制条反而应该照常收起，不该一直挂在画面上
+      playing: () => {
+        const video = artRef.current?.video
+        return Boolean(video && !video.paused && !video.ended)
+      },
+      show: (visible) => {
+        const instance = artRef.current
+        if (instance) instance.controls.show = visible
+      },
       subscribe: (listener) => {
         const listeners = controlListenersRef.current
         listeners.add(listener)
