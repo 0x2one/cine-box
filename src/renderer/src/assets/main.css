@@ -3410,6 +3410,14 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* 采集 / 计划 / 定时 各占一行：卡片最窄 280px，内容超长时省略而不是折行
+   （完整描述在 span 的 title 里，悬停能看全） */
+.collect-meta > span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 .collect-actions {
   display: flex;
   flex-wrap: wrap;

@@ -191,7 +191,7 @@ export function registerCollectTools(server: McpServer, invoke: McpInvoke): void
     {
       title: '获取采集进度',
       description:
-        '返回采集进度列表（可按站点过滤），包含页数、抓取 / 新增 / 更新数、状态与检索关键词。',
+        '返回采集进度列表（可按站点过滤），包含页数、抓取 / 新增 / 更新数、状态、检索关键词，以及 interrupted（上次是否被应用退出 / 崩溃打断，启用「启动后继续」的定时计划会在下次启动时接着采）。',
       inputSchema: z.object({
         siteId: siteIdSchema.optional().describe('只查这个站点；省略 = 全部站点')
       }),
@@ -238,7 +238,8 @@ export function registerCollectTools(server: McpServer, invoke: McpInvoke): void
     'collect_schedule_list',
     {
       title: '列出定时计划',
-      description: '返回全部定时采集计划（含下次运行时间与上次运行时间）。',
+      description:
+        '返回全部定时采集计划（含定时方式、下次 / 上次运行时间与 resumeOnStartup）。timing=startup 的计划没有时间点，nextRunAt 为空串，表示当天第一次启动应用时触发。',
       inputSchema: z.object({}),
       annotations: { readOnlyHint: true, openWorldHint: false }
     },

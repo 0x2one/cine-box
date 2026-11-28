@@ -93,14 +93,37 @@ export function formatInterval(minutes: number): string {
   return `${Number.isInteger(hours) ? hours : hours.toFixed(1)} 小时`
 }
 
-/** 定时方式的短说明：每天 20:00 / 每 6 小时 / 软件启动后 */
+/**
+ * 定时方式的短说明：每天 20:00 / 每 6 小时 / 软件启动后。
+ * 卡片那一行很窄，所以这里只留最短的说法——「当天首次」由「计划：」那行表达，
+ * 完整说明（每页多少条、含详情、启动续采）走悬停提示。
+ */
 export function formatScheduleTiming(
   schedule: Pick<VideoSchedule, 'timing' | 'intervalMinutes' | 'dailyTime'>
 ): string {
-  if (schedule.timing === 'startup') return '软件启动后（当天首次）'
+  if (schedule.timing === 'startup') return '软件启动后'
   return schedule.timing === 'daily'
     ? `每天 ${schedule.dailyTime}`
     : `每 ${formatInterval(schedule.intervalMinutes)}`
+}
+
+/** 定时计划的完整描述：卡片上的「定时」一行放不下时用它当悬停提示 */
+export function describeSchedule(
+  schedule: Pick<
+    VideoSchedule,
+    'timing' | 'intervalMinutes' | 'dailyTime' | 'pageSize' | 'cacheDetail' | 'resumeOnStartup'
+  >
+): string {
+  return [
+    schedule.timing === 'startup'
+      ? '软件启动后（当天第一次打开应用时执行）'
+      : formatScheduleTiming(schedule),
+    schedule.resumeOnStartup ? '启动后继续上次没跑完的采集' : '',
+    schedule.pageSize > 0 ? `每页 ${schedule.pageSize} 条` : '',
+    schedule.cacheDetail ? '采集时同时生成详情缓存' : ''
+  ]
+    .filter(Boolean)
+    .join(' · ')
 }
 
 /** 「下次运行」文案：软件启动后的计划没有时间点，写「当天首次启动」 */

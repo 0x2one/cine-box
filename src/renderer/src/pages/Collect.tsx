@@ -31,6 +31,7 @@ import {
   COLLECT_STATUS_TEXT,
   MANUAL_CACHE_DETAIL_KEY,
   collectProgressKey,
+  describeSchedule,
   formatScheduleNextRun,
   formatScheduleTiming,
   isResumableStatus,
@@ -423,25 +424,27 @@ function CollectPanel({
                   {site.address}
                 </span>
                 <div className="collect-meta">
-                  <span>
+                  <span title={current?.finishedAt || current?.updatedAt}>
                     采集：
                     {current?.finishedAt
-                      ? formatDateTime(current.finishedAt, true)
+                      ? formatDateTime(current.finishedAt)
                       : current?.updatedAt
-                        ? formatDateTime(current.updatedAt, true)
+                        ? formatDateTime(current.updatedAt)
                         : '从未'}
                   </span>
-                  <span>
+                  <span title={schedule ? formatScheduleNextRun(schedule) : undefined}>
                     计划：
                     {schedule ? formatScheduleNextRun(schedule) : '—'}
                   </span>
-                  {/* 定时一行常驻，跟「计划」一样：没配计划时就是一条横线 */}
-                  <span>
+                  {/* 定时一行常驻，跟「计划」一样：没配计划时就是一条横线。
+                      卡片很窄，这一行强制单行、放不下的部分省略，完整说明看悬停提示；
+                      顺序按重要性排：定时方式 → 启动续采 → 页大小 → 详情缓存 */}
+                  <span title={schedule ? describeSchedule(schedule) : undefined}>
                     定时：
                     {schedule ? formatScheduleTiming(schedule) : '—'}
-                    {schedule && schedule.pageSize > 0 ? ` · 每页 ${schedule.pageSize} 条` : ''}
-                    {schedule?.cacheDetail ? ' · 含详情缓存' : ''}
-                    {schedule?.resumeOnStartup ? ' · 启动继续' : ''}
+                    {schedule?.resumeOnStartup ? ' · 启动续采' : ''}
+                    {schedule && schedule.pageSize > 0 ? ` · 每页 ${schedule.pageSize}` : ''}
+                    {schedule?.cacheDetail ? ' · 含详情' : ''}
                   </span>
                 </div>
 

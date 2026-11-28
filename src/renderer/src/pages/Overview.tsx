@@ -421,7 +421,7 @@ function OverviewPanel({
                           }`}
                         >
                           {schedule.timing === 'startup'
-                            ? '启动时'
+                            ? '当天首次'
                             : formatUpcoming(schedule.nextRunAt)}
                         </span>
                       </div>
