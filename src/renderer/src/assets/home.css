@@ -934,8 +934,10 @@
 
 /* ── 继续观看（A-04） ── */
 
+/* 头部和分类轨道同一套：标题 + 右侧「更多」/ 两颗翻页箭头。
+   头部里有 26px 圆钮，所以按中心对齐，不再用 baseline */
 .continue-section .home-section-head {
-  align-items: baseline;
+  align-items: center;
 }
 
 .continue-title {
@@ -943,21 +945,31 @@
   font: inherit;
 }
 
-.continue-hint {
-  color: var(--text-muted);
-  font-size: 12px;
-}
-
 .continue-rail {
   display: grid;
   grid-auto-flow: column;
-  grid-auto-columns: 160px;
+  grid-auto-columns: 168px;
   gap: 14px;
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: none;
   scroll-snap-type: x proximity;
   padding-bottom: 2px;
+  cursor: grab;
+  touch-action: pan-y;
+  /* 右侧渐隐，被裁掉的半张卡不会硬切（和分类轨道同一手法） */
+  mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent 100%);
+}
+
+/* 拖动时关掉平滑和吸附，否则拖一下会被浏览器“顺”到下一格 */
+.continue-rail.is-dragging {
+  cursor: grabbing;
+  scroll-behavior: auto;
+  scroll-snap-type: none;
+}
+
+.continue-rail.is-dragging * {
+  cursor: grabbing;
 }
 
 .continue-rail::-webkit-scrollbar {
@@ -990,6 +1002,19 @@
 
 .continue-card:hover .continue-poster .home-picture img {
   transform: scale(1.035);
+}
+
+/* 下沿压一层深色过渡：进度信息压在图上时才看得清 */
+.continue-poster::after {
+  position: absolute;
+  z-index: 1;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 38%;
+  background: linear-gradient(to top, rgb(8 11 15 / 58%), transparent);
+  content: '';
+  pointer-events: none;
 }
 
 /* 整张封面可点 */
@@ -1084,24 +1109,34 @@
   color: var(--accent);
 }
 
-.continue-meta {
+/* 进度信息压在封面上：左边集名、右边剩余时长，文字加一层阴影压住花哨的封面 */
+.continue-osd {
+  position: absolute;
+  z-index: 3;
+  right: 8px;
+  bottom: 7px;
+  left: 8px;
   display: flex;
-  gap: 4px;
-  overflow: hidden;
-  margin: 4px 0 0;
-  color: var(--text-muted);
+  gap: 8px;
+  align-items: baseline;
+  justify-content: space-between;
+  color: rgb(255 255 255 / 90%);
   font-size: 11.5px;
+  line-height: 1.25;
+  text-shadow: 0 1px 3px rgb(0 0 0 / 60%);
+  pointer-events: none;
+}
+
+.continue-osd .continue-episode {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.continue-episode {
-  overflow: hidden;
-  max-width: 62%;
-  text-overflow: ellipsis;
-}
-
-.continue-dot {
-  opacity: 0.6;
+.continue-left {
+  flex: none;
+  font-variant-numeric: tabular-nums;
 }
 
 /* 卡片右上角的收藏心形（A-06） */
