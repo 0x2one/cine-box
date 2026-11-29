@@ -92,7 +92,7 @@ function Favorites({ onBack }: { onBack: () => void }): React.JSX.Element {
         <div className="favorites-title-row">
           <h1 className="favorites-title">
             <HeartOutlined />
-            收藏
+            我的收藏
           </h1>
           {items && items.length > 0 && (
             <span className="favorites-count">共 {items.length} 部</span>
