@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import TitleBar from './components/TitleBar'
 import BrowseView from './pages/Browse'
+import Favorites from './pages/Favorites'
 import HomeView from './pages/Home'
 import SearchView from './pages/Search'
 import Settings from './pages/Settings'
@@ -19,6 +20,22 @@ function isDisplayView(view: AppView): view is DisplayView {
 
 /** 展示端页面全部卸载时的记录（进控制台 / 设置 / 下载中心 / 关于） */
 const NO_DISPLAY: Record<DisplayView, boolean> = { home: false, browse: false, search: false }
+
+/** 标题栏 / 系统通知里可以跳转的一级页面 */
+const APP_VIEWS: AppView[] = [
+  'home',
+  'browse',
+  'search',
+  'favorites',
+  'downloads',
+  'console',
+  'settings',
+  'about'
+]
+
+function isAppView(value: string): value is AppView {
+  return (APP_VIEWS as string[]).includes(value)
+}
 
 /**
  * 常驻页面的外壳：非活动页只是「看不见」，不销毁。
@@ -120,6 +137,17 @@ function App({ startView = 'home' }: { startView?: AppStartView }): React.JSX.El
     setView(target)
   }
 
+  /** 系统通知点击后主进程推来 route：切到对应页面（渲染层只认一级页面列表） */
+  const navigateRef = useRef(navigate)
+  useEffect(() => {
+    navigateRef.current = navigate
+  })
+  useEffect(() => {
+    return window.api.app.onNavigate((route) => {
+      if (isAppView(route)) navigateRef.current(route)
+    })
+  }, [])
+
   return (
     <div className="app-shell">
       <TitleBar view={view} onNavigate={navigate} />
@@ -161,6 +189,7 @@ function App({ startView = 'home' }: { startView?: AppStartView }): React.JSX.El
           // key 保证在控制台 / 设置 / 下载中心之间切换时重放一次轻微的淡入
           <div className="page" key={view}>
             {view === 'console' && <Console onBack={backToDisplay} />}
+            {view === 'favorites' && <Favorites onBack={backToDisplay} />}
             {view === 'downloads' && <Downloads onBack={backToDisplay} />}
             {view === 'settings' && <Settings onBack={backToDisplay} />}
             {view === 'about' && <AboutPage onBack={backToDisplay} />}

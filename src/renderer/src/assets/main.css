@@ -5800,3 +5800,11 @@ body .ant-modal-root .ant-modal-wrap .ant-modal-body {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* 窄窗口（最小宽度 920px）下标题栏右侧有收藏 / 下载 / 控制台 / 设置四颗按钮，
+   把中间的搜索框收窄一点，避免导航胶囊和操作区挤在一起 */
+@media (max-width: 1040px) {
+  .titlebar-search {
+    width: 150px;
+  }
+}

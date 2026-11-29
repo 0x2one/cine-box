@@ -500,6 +500,7 @@ function BrowseView({
                   intro={item.introExcerpt}
                   actors={item.vodActor}
                   latestTime={item.latestTime}
+                  favorited={item.favorited === true}
                 />
               ))}
             </div>

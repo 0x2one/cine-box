@@ -31,6 +31,19 @@ interface AppApi {
   info: () => Promise<AppInfo>
   /** 启动时打开的页面（主进程通过启动参数传入，同步读取） */
   startView: () => AppStartView
+  /** 点击系统通知后主进程推来的页面：downloads / favorites / console … */
+  onNavigate: (callback: (route: string) => void) => () => void
+}
+
+/** 连播队列里的一项（A-09） */
+interface PlayerQueueItem {
+  videoId: number
+  title: string
+}
+
+interface PlayerQueueState {
+  items: PlayerQueueItem[]
+  index: number
 }
 
 /** 渲染层点某一集时传给播放窗的信息：详情由播放页自己按 videoId 取 */
@@ -45,6 +58,12 @@ interface PlayerOpenInput {
   /** 详情加载前先显示的片名 / 集数 */
   title?: string
   episodeName?: string
+  /** 起播位置（秒）：续播用；<5 秒或离结尾不足 10 秒时播放页不跳 */
+  startTime?: number
+  /** 连播队列：从收藏 / 搜索结果一次播多个视频 */
+  queue?: PlayerQueueItem[]
+  /** 当前播的是队列里的第几项 */
+  queueIndex?: number
 }
 
 interface PlayerPayload extends Omit<PlayerOpenInput, 'videoId'> {
@@ -67,7 +86,7 @@ interface PlayerPayload extends Omit<PlayerOpenInput, 'videoId'> {
 
 interface PlayerOpenResult {
   ok: boolean
-  /** INVALID_INPUT：videoId 不合法 */
+  /** INVALID_INPUT：videoId 不合法；QUEUE_END：队列已经播完 */
   error?: string
 }
 
@@ -75,6 +94,16 @@ interface PlayerApi {
   open: (input: PlayerOpenInput) => Promise<PlayerOpenResult>
   payload: () => Promise<PlayerPayload | null>
   onLoad: (callback: (payload: PlayerPayload) => void) => () => void
+  /** 队列播完当前项：切到下一部 */
+  next: () => Promise<PlayerOpenResult>
+  /** 队列面板：播放指定项 */
+  playQueueItem: (index: number) => Promise<PlayerOpenResult>
+  /** 队列面板：移除一项 */
+  removeQueueItem: (index: number) => Promise<PlayerQueueState>
+  /** 队列面板：清空 */
+  clearQueue: () => Promise<PlayerQueueState>
+  /** 队列变化（移除 / 清空 / 切下一项） */
+  onQueue: (callback: (state: PlayerQueueState) => void) => () => void
 }
 
 /**
@@ -224,6 +253,10 @@ interface AppSettings {
   network: NetworkSettings
   /** MCP 服务配置 */
   mcp: McpSettings
+  /** 打开视频时自动续播（普通卡片入口）；默认关 */
+  autoResume: boolean
+  /** 系统通知总开关；默认开 */
+  notifications: boolean
 }
 
 /** 代理模式：禁用 / 跟随系统 / 自定义 */
@@ -307,6 +340,10 @@ interface SettingsApi {
   setDefaultPicSite: (value: string) => Promise<AppSettings>
   /** 设置同时采集的站点数（1–4），返回保存后的设置；立即影响填槽，不打断在跑任务 */
   setCollectConcurrency: (value: number) => Promise<AppSettings>
+  /** 打开视频时自动续播（普通卡片入口），下一次打开视频生效 */
+  setAutoResume: (value: boolean) => Promise<AppSettings>
+  /** 系统通知总开关 */
+  setNotifications: (value: boolean) => Promise<AppSettings>
   /** 保存网络代理配置并立即套用 */
   setNetwork: (value: NetworkSettings) => Promise<SetNetworkResult>
   /** 用当前草稿配置验证代理链路（未保存也可以） */
@@ -610,6 +647,8 @@ interface BackupCounts {
   categories: number
   bindings: number
   schedules: number
+  /** 收藏（旧备份没有这一项时为 0） */
+  favorites: number
 }
 
 /** 备份记录：备份目录里的一个 JSON 文件 */
@@ -996,6 +1035,8 @@ interface VideoListItem {
   homeSections?: { categoryId: string; title: string }[]
   /** 已加入搜索页底部推荐 */
   inSearch?: boolean
+  /** 已收藏（按 name_key 批量判定，卡片右上角心形） */
+  favorited?: boolean
   /** 视频所属的本地一级分类 id（按绑定关系推导，推荐只能进这些分类） */
   boundCategoryIds?: string[]
 }
@@ -1381,6 +1422,8 @@ interface HomeItemView {
   videoIntro: string
   latestTime: string
   vodClass: string
+  /** 已收藏（卡片右上角心形） */
+  favorited: boolean
 }
 
 interface HomeSectionView {
@@ -1855,9 +1898,140 @@ interface DownloadsApi {
   onProgress: (callback: (record: DownloadRecordView) => void) => () => void
 }
 
+/** 播放页进度上报的载荷（A-02） */
+interface WatchProgressInput {
+  videoId: number
+  sourceId: number
+  lineIndex: number
+  episodeIndex: number
+  episodeName?: string
+  position: number
+  duration: number
+  /** 播放载荷的 token：主进程丢弃过期会话的上报 */
+  token?: number
+  /** 用户点了「从头播放」：即使位置很小也按重置写入 */
+  reset?: boolean
+  /** 播放页判定这一集已经播完 */
+  finished?: boolean
+}
+
+interface WatchProgressRow {
+  videoKey: string
+  videoId: number
+  sourceId: number
+  lineIndex: number
+  episodeIndex: number
+  episodeName: string
+  position: number
+  duration: number
+  finished: boolean
+  updatedAt: string
+}
+
+interface WatchSaveResult {
+  ok: boolean
+  /** INVALID_INPUT / VIDEO_MISSING / STALE */
+  error?: string
+  row?: WatchProgressRow
+}
+
+interface WatchClearInput {
+  videoKey?: string
+  videoId?: number
+  all?: boolean
+}
+
+/** 首页「继续观看」的一条 */
+interface WatchRecentEntry {
+  videoKey: string
+  videoId: number
+  name: string
+  pic: string
+  picCandidates: string[]
+  note: string
+  sourceId: number
+  lineIndex: number
+  episodeIndex: number
+  episodeName: string
+  position: number
+  duration: number
+  /** 0–100 */
+  percent: number
+  updatedAt: string
+}
+
+interface WatchRecentResult {
+  ok: boolean
+  items: WatchRecentEntry[]
+}
+
+interface WatchForVideoResult {
+  ok: boolean
+  items: WatchProgressRow[]
+}
+
+interface WatchLatestResult {
+  ok: boolean
+  error?: string
+  item?: WatchProgressRow | null
+}
+
+interface WatchApi {
+  progress: (input: WatchProgressInput) => Promise<WatchSaveResult>
+  /** 关窗最后一下：不等返回 */
+  report: (input: WatchProgressInput) => void
+  recent: (options?: { limit?: number }) => Promise<WatchRecentResult>
+  forVideo: (videoId: number) => Promise<WatchForVideoResult>
+  latest: (videoId: number) => Promise<WatchLatestResult>
+  clear: (input: WatchClearInput) => Promise<{ ok: boolean; removed: number }>
+}
+
+interface FavoriteRow {
+  videoKey: string
+  videoId: number
+  name: string
+  createdAt: string
+  seenEpisodeCount: number
+  seenSourceCount: number
+  hasUpdate: boolean
+  lastUpdateAt: string
+}
+
+/** 收藏页的一条：视频失效时 available 为 false，仍用 name 快照显示占位 */
+interface FavoriteEntry extends FavoriteRow {
+  /** 当前详情里的集数（「更新至 N 集」角标） */
+  episodeCount: number
+  /** 有没看完的观看进度（卡片按钮显示「继续观看」） */
+  hasProgress: boolean
+  available: boolean
+  item?: VideoListItem
+}
+
+interface FavoriteListResult {
+  ok: boolean
+  items: FavoriteEntry[]
+}
+
+interface FavoriteToggleResult {
+  ok: boolean
+  favorited: boolean
+  error?: string
+  row?: FavoriteRow
+}
+
+interface FavoritesApi {
+  list: () => Promise<FavoriteListResult>
+  keys: () => Promise<{ ok: boolean; keys: string[] }>
+  toggle: (input: { videoId: number }) => Promise<FavoriteToggleResult>
+  remove: (videoKey: string) => Promise<{ ok: boolean; removed: number }>
+  markSeen: (videoId: number) => Promise<{ ok: boolean }>
+}
+
 interface Api {
   app: AppApi
   player: PlayerApi
+  watch: WatchApi
+  favorites: FavoritesApi
   pip: PipApi
   appearance: AppearanceApi
   settings: SettingsApi

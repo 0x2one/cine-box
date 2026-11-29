@@ -176,6 +176,18 @@ export interface VideoCacheStore {
     videoIds: number[],
     options?: { includeDisabledSites?: boolean; includeAdult?: boolean }
   ) => VideoListItem[]
+  /** 按 id 取稳定键（片名合并键）与片名：观看进度 / 收藏用它落库 */
+  getVideoIdentity: (videoId: number) => { nameKey: string; name: string } | null
+  /** 批量取 id → name_key：列表页给卡片打收藏标时一页一次 IN 查询 */
+  listVideoNameKeys: (videoIds: number[]) => Map<number, string>
+  /** 按 name_key 批量反查当前缓存 id：清库重建后把进度 / 收藏接回新 id */
+  findVideoIdsByNameKeys: (videoKeys: string[]) => Map<string, number>
+  /** 批量取集数与来源数：追剧更新比较快照用 */
+  listVideoCounts: (
+    videoIds: number[]
+  ) => { id: number; episodeCount: number; sourceCount: number }[]
+  /** 主来源详情写入后更新集数（只增不减：站点偶尔返回少一集不该把角标抹掉） */
+  setEpisodeCount: (videoId: number, count: number) => void
   /**
    * 禁用的站点：它们收录的来源不再算「可见来源」，只被这些站点收录的视频
    * 在默认口径下等于不存在（列表、搜索、首页推荐都不返回）。控制台视频页
@@ -265,6 +277,8 @@ CREATE TABLE IF NOT EXISTS videos (
   vod_class TEXT NOT NULL DEFAULT '',
   intro_excerpt TEXT NOT NULL DEFAULT '',
   intro_truncated INTEGER NOT NULL DEFAULT 0,
+  -- 主来源详情里的最大集数（A-07 追剧更新用）；0 = 还没有详情缓存
+  episode_count INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -970,6 +984,10 @@ FROM collect_progress`)
     )
     if (!videoColumns.has('adult')) {
       connection.exec('ALTER TABLE videos ADD COLUMN adult INTEGER NOT NULL DEFAULT 0')
+    }
+    // 集数（A-07 追剧更新）：老库补上，默认 0 = 还没有详情缓存
+    if (!videoColumns.has('episode_count')) {
+      connection.exec('ALTER TABLE videos ADD COLUMN episode_count INTEGER NOT NULL DEFAULT 0')
     }
     // 采集进度的「被应用退出打断」标记：老库补上，已存在的行按 0 处理（不会被启动流程自动重跑）
     const progressColumns = new Set(
@@ -1942,6 +1960,99 @@ FROM collect_progress`)
     }
   }
 
+  /**
+   * 视频的稳定身份：`name_key` 是合并键，缓存库重建后仍然对得上；
+   * 观看进度 / 收藏都靠它跨版本、跨缓存重建保存。
+   */
+  function getVideoIdentity(videoId: number): { nameKey: string; name: string } | null {
+    const id = Number(videoId)
+    if (!Number.isInteger(id) || id <= 0) return null
+    try {
+      const row = database().prepare('SELECT name_key, name FROM videos WHERE id = ?').get(id) as
+        Record<string, unknown> | undefined
+      const nameKey = text(row?.name_key)
+      if (!nameKey) return null
+      return { nameKey, name: text(row?.name) }
+    } catch {
+      return null
+    }
+  }
+
+  /** 批量取 id → name_key：列表页给卡片打收藏标 */
+  function listVideoNameKeys(videoIds: number[]): Map<number, string> {
+    const ids = [...new Set(videoIds.filter((id) => Number.isInteger(id) && id > 0))]
+    const result = new Map<number, string>()
+    if (ids.length === 0) return result
+    const placeholders = ids.map(() => '?').join(', ')
+    try {
+      const rows = database()
+        .prepare(`SELECT id, name_key FROM videos WHERE id IN (${placeholders})`)
+        .all(...ids) as Record<string, unknown>[]
+      for (const row of rows) result.set(num(row.id), text(row.name_key))
+    } catch {
+      // 缓存库不可用时按「没有收藏」处理
+    }
+    return result
+  }
+
+  /** 按 name_key 批量反查新 id：清库重建 / 换版本后把历史接回来 */
+  function findVideoIdsByNameKeys(videoKeys: string[]): Map<string, number> {
+    const keys = [...new Set(videoKeys.filter((key) => typeof key === 'string' && key !== ''))]
+    const result = new Map<string, number>()
+    if (keys.length === 0) return result
+    const placeholders = keys.map(() => '?').join(', ')
+    try {
+      const rows = database()
+        .prepare(`SELECT id, name_key FROM videos WHERE name_key IN (${placeholders})`)
+        .all(...keys) as Record<string, unknown>[]
+      for (const row of rows) {
+        const key = text(row.name_key)
+        if (key) result.set(key, num(row.id))
+      }
+    } catch {
+      // 缓存库不可用时当作一条都对不上，调用方按「已失效」处理
+    }
+    return result
+  }
+
+  /** 批量取集数 / 来源数：追剧更新在收藏列表里比较快照 */
+  function listVideoCounts(
+    videoIds: number[]
+  ): { id: number; episodeCount: number; sourceCount: number }[] {
+    const ids = [...new Set(videoIds.filter((id) => Number.isInteger(id) && id > 0))]
+    if (ids.length === 0) return []
+    const placeholders = ids.map(() => '?').join(', ')
+    try {
+      return (
+        database()
+          .prepare(
+            `SELECT id, episode_count, source_count FROM videos WHERE id IN (${placeholders})`
+          )
+          .all(...ids) as Record<string, unknown>[]
+      ).map((row) => ({
+        id: num(row.id),
+        episodeCount: num(row.episode_count),
+        sourceCount: num(row.source_count)
+      }))
+    } catch {
+      return []
+    }
+  }
+
+  /** 详情写入后更新集数：只增不减，避免某个站点少返回一集就把更新角标抹掉 */
+  function setEpisodeCount(videoId: number, count: number): void {
+    const id = Number(videoId)
+    const value = Number(count)
+    if (!Number.isInteger(id) || id <= 0 || !Number.isFinite(value) || value <= 0) return
+    try {
+      database()
+        .prepare('UPDATE videos SET episode_count = MAX(episode_count, ?) WHERE id = ?')
+        .run(Math.floor(value), id)
+    } catch {
+      // 集数只是追剧角标的线索，写失败不影响播放
+    }
+  }
+
   /** 指定视频各来源的在线分类（一个视频可能来自多个站点、多个分类） */
   function listSourceCategories(
     videoIds: number[]
@@ -2760,6 +2871,11 @@ FROM collect_progress`)
     listVideos,
     countVideos: countMatching,
     listVideosByIds,
+    getVideoIdentity,
+    listVideoNameKeys,
+    findVideoIdsByNameKeys,
+    listVideoCounts,
+    setEpisodeCount,
     setDisabledSites: (siteIds) => {
       disabledSiteIds = [...new Set(siteIds.filter((id) => typeof id === 'string' && id))]
     },

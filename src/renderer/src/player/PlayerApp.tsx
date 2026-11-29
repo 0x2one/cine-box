@@ -23,6 +23,7 @@ import {
   type PlayerLine
 } from './player-data'
 import { useArtPlayer } from './useArtPlayer'
+import { useWatchProgress, watchKey } from './useWatchProgress'
 
 const AUTO_NEXT_KEY = 'player-auto-next'
 const PANEL_OPEN_KEY = 'player-panel-open'
@@ -87,7 +88,18 @@ function readPanelOpen(): boolean {
 }
 
 function readPanelTab(): PlayerPanelTab {
-  return localStorage.getItem(PANEL_TAB_KEY) === 'info' ? 'info' : 'episodes'
+  const stored = localStorage.getItem(PANEL_TAB_KEY)
+  return stored === 'info' || stored === 'queue' ? stored : 'episodes'
+}
+
+/** 秒 → 12:34 / 1:02:03：续播提示与「从头播放」用 */
+function formatClock(seconds: number): string {
+  const total = Math.max(0, Math.floor(seconds))
+  const hours = Math.floor(total / 3600)
+  const minutes = Math.floor((total % 3600) / 60)
+  const rest = total % 60
+  const pad = (value: number): string => String(value).padStart(2, '0')
+  return hours > 0 ? `${hours}:${pad(minutes)}:${pad(rest)}` : `${pad(minutes)}:${pad(rest)}`
 }
 
 /**
@@ -239,7 +251,20 @@ function PlayerSession({
     url: string
   } | null>(null)
   const [cacheBroken, setCacheBroken] = useState<Set<string>>(new Set())
+  /** 续播提示：从上次的位置起播后显示「已从 12:34 继续播放」+ 从头播放 */
+  const [resumeNotice, setResumeNotice] = useState<{ seconds: number } | null>(null)
+  /** 连播队列（A-09）：主进程维护，这里只镜像一份给面板 */
+  const [queue, setQueue] = useState<PlayerQueueState>(() =>
+    payload.queue && payload.queue.length > 0
+      ? { items: payload.queue, index: payload.queueIndex ?? 0 }
+      : { items: [], index: 0 }
+  )
   const stageRef = useRef<HTMLDivElement>(null)
+  const resumeTimerRef = useRef(0)
+  /** 进度上报：播放器 hook 之后才建立，事件处理函数通过 ref 调它 */
+  const watchRef = useRef<{
+    report: (options?: { reset?: boolean; finished?: boolean; final?: boolean }) => void
+  }>({ report: () => {} })
   const decisionRef = useRef<PlaybackDecision>({ key: '', mode: 'remote' })
   /** 详情请求令牌：强制刷新与初始读取并发时，后发起的那个说了算 */
   const detailRequestRef = useRef(0)
@@ -504,6 +529,17 @@ function PlayerSession({
   const currentCache = episodeKey ? cacheEntries.get(episodeKey) : undefined
 
   /**
+   * 续播位置只在「真正要播的就是进度里那一集」时生效：
+   * 来源 / 线路 / 集数在详情刷新后可能已经变了，这时从头播比跳到错误的集里更安全。
+   */
+  const resumeStart =
+    typeof payload.startTime === 'number' &&
+    payload.startTime > 1 &&
+    (payload.episodeIndex === undefined || episode?.index === payload.episodeIndex)
+      ? payload.startTime
+      : undefined
+
+  /**
    * 优先缓存：换集 / 换线路那一刻落一次决策。
    * 这里只定「起点」——该集已经缓存好就直接播本机，否则先在线；
    * 正在缓存的那集下完之后要不要切源，交给下面的提升 effect，不会在别的集下完时乱切。
@@ -614,11 +650,18 @@ function PlayerSession({
     document.title = episodeName ? `${title} · ${episodeName} — 映盒剧场` : `${title} — 映盒剧场`
   }, [title, episodeName])
 
-  // 自动连播：只在本线路内往下走，最后一集就停下
+  // 自动连播：先在本线路里往下走；本线路播完还有播放队列就切下一部（A-09）
   const goNext = useCallback(() => {
-    if (!autoNext || !line) return
-    if (episodeIndex + 1 < line.episodes.length) setEpisodeIndex(episodeIndex + 1)
-  }, [autoNext, line, episodeIndex])
+    if (!line) return
+    // 播完这一集：先按「看完」落一次进度，续播 / 剧集标记才不会停在 99%
+    watchRef.current.report({ finished: true })
+    if (!autoNext) return
+    if (episodeIndex + 1 < line.episodes.length) {
+      setEpisodeIndex(episodeIndex + 1)
+      return
+    }
+    if (queue.items.length > queue.index + 1) void window.api.player.next()
+  }, [autoNext, line, episodeIndex, queue.items.length, queue.index])
 
   /** 缓存若干集（当前集 / 多选批量都走这里） */
   const cacheEpisodes = useCallback(
@@ -702,6 +745,19 @@ function PlayerSession({
     notice: (text) => noticeRef.current(text)
   })
 
+  /**
+   * 离开播放页前的最后一次进度上报。
+   * 必须注册在 `useArtPlayer` **之前**：effect 的清理按注册顺序执行，
+   * 放在后面的话播放器实例已经销毁，`position()` 读不到位置了。
+   */
+  const finalReportRef = useRef<() => void>(() => {})
+  useEffect(
+    () => () => {
+      finalReportRef.current()
+    },
+    []
+  )
+
   const {
     retry,
     notice,
@@ -726,12 +782,100 @@ function PlayerSession({
     onCache: () => cacheCurrentRef.current(),
     onCast: cast.toggle,
     // 走 ref 转一次：openPip 依赖播放器自己的 position()，只能在实例建好之后定义
-    onPip: () => openPipRef.current()
+    onPip: () => openPipRef.current(),
+    // 续播（A-03）：创建实例时按 payload.startTime seek 一次；<5 秒或离结尾不足 10 秒不跳
+    startAt: resumeStart,
+    startAtSkipNearEnd: true,
+    onStartAt: (seconds) => {
+      setResumeNotice({ seconds })
+      noticeRef.current(`已从 ${formatClock(seconds)} 继续播放`)
+    }
   })
 
   useEffect(() => {
     noticeRef.current = notice
   }, [notice])
+
+  // 观看进度（A-02 / A-05）：播放中 10 秒一次，暂停 / 切集 / 关窗时补报
+  const { rows: watchRows, report: reportWatch } = useWatchProgress({
+    videoId,
+    token: payload.token,
+    target:
+      line && episode
+        ? {
+            videoId,
+            sourceId: line.sourceId,
+            lineIndex: line.index,
+            episodeIndex: episode.index,
+            episodeName: episode.name
+          }
+        : null,
+    position,
+    playing: () => controls.playing()
+  })
+
+  useEffect(() => {
+    watchRef.current = { report: reportWatch }
+    finalReportRef.current = () => reportWatch({ final: true })
+  }, [reportWatch])
+
+  /** 当前线路每一集的观看进度：剧集格子右下角 2px 进度条 / 已看完的实心点 */
+  const watchStates = useMemo(() => {
+    const map = new Map<number, { percent: number; finished: boolean }>()
+    if (!line) return map
+    for (const item of line.episodes) {
+      const row = watchRows.get(watchKey(line.sourceId, line.index, item.index))
+      if (!row) continue
+      if (!row.finished && row.position < 3) continue
+      map.set(item.index, {
+        percent: row.duration > 0 ? (row.position / row.duration) * 100 : 0,
+        finished: row.finished
+      })
+    }
+    return map
+  }, [line, watchRows])
+
+  // 打开播放就把这部片的「更新」角标清掉（A-07）
+  useEffect(() => {
+    void window.api.favorites.markSeen(videoId)
+  }, [videoId])
+
+  // 续播提示自动消失：15 秒后收起，不挡画面
+  useEffect(() => {
+    if (!resumeNotice) return
+    window.clearTimeout(resumeTimerRef.current)
+    resumeTimerRef.current = window.setTimeout(() => setResumeNotice(null), 15_000)
+    return () => window.clearTimeout(resumeTimerRef.current)
+  }, [resumeNotice])
+
+  /** 「从头播放」：seek 回 0 并把进度重置（不重置的话关掉再打开还会续播） */
+  const restartFromBeginning = useCallback((): void => {
+    setResumeNotice(null)
+    playbackRef.current.seekTo(0)
+    watchRef.current.report({ reset: true })
+    noticeRef.current('已从头播放')
+  }, [])
+
+  // 队列变化：移除 / 清空 / 播完切下一项时同步面板
+  useEffect(() => window.api.player.onQueue((state) => setQueue(state)), [])
+
+  const playQueueItem = useCallback((index: number): void => {
+    void window.api.player.playQueueItem(index)
+  }, [])
+
+  const removeQueueItem = useCallback((index: number): void => {
+    void window.api.player
+      .removeQueueItem(index)
+      .then((state) => setQueue(state))
+      .catch(() => {})
+  }, [])
+
+  const clearQueue = useCallback((): void => {
+    void window.api.player
+      .clearQueue()
+      .then((state) => setQueue(state))
+      .catch(() => {})
+  }, [])
 
   /**
    * 画中画：开应用自己的置顶小窗（浏览器原生画中画顶部只会显示页面来源，改不了文案）。
@@ -973,12 +1117,18 @@ function PlayerSession({
   }, [])
 
   const selectEpisode = useCallback((index: number) => {
+    // 切集前先把当前进度落库：关窗 / 暂停以外的路径也要保证「切集后进度是最新的」
+    watchRef.current.report()
     setPlayError('')
+    setResumeNotice(null)
     setEpisodeIndex(index)
   }, [])
 
   const switchLine = useCallback(
     (next: PlayerLine) => {
+      // 换线路同样先落一次（按当前 sourceId + lineIndex 存，切过去之后还能各自续播）
+      watchRef.current.report()
+      setResumeNotice(null)
       setPlayError('')
       const currentOriginal = episode?.index
       const target =
@@ -1007,6 +1157,10 @@ function PlayerSession({
     return lines[(index + 1) % lines.length]
   }, [line, lines])
 
+  /** 队列清空后如果还停在「队列」tab，退回剧集 */
+  const effectivePanelTab: PlayerPanelTab =
+    panelTab === 'queue' && queue.items.length === 0 ? 'episodes' : panelTab
+
   return (
     <div className="player-app">
       <PlayerTitleBar
@@ -1033,6 +1187,16 @@ function PlayerSession({
             <div className={`player-cache-chip is-${cacheChip.tone}`} role="status">
               <span className="player-cache-dot" aria-hidden="true" />
               {cacheChip.text}
+            </div>
+          )}
+
+          {/* 续播提示（A-03）：从上次的位置起播后告诉用户，并提供「从头播放」 */}
+          {resumeNotice && (
+            <div className="player-resume-chip" role="status">
+              <span>已从 {formatClock(resumeNotice.seconds)} 继续播放</span>
+              <button type="button" onClick={restartFromBeginning}>
+                从头播放
+              </button>
             </div>
           )}
 
@@ -1140,7 +1304,7 @@ function PlayerSession({
 
         {line && panelOpen && (
           <PlayerPanel
-            tab={panelTab}
+            tab={effectivePanelTab}
             onTab={onPanelTab}
             lines={lines}
             slots={sourceSlots}
@@ -1156,8 +1320,13 @@ function PlayerSession({
             category={category}
             countLabel={countLabel}
             cacheStates={lineCacheStates}
+            watchStates={watchStates}
             cacheBusy={cacheBusy}
             onCacheEpisodes={cacheEpisodes}
+            queue={queue.items.length > 0 ? queue : null}
+            onQueuePlay={playQueueItem}
+            onQueueRemove={removeQueueItem}
+            onQueueClear={clearQueue}
           />
         )}
 

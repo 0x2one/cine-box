@@ -118,6 +118,13 @@ export interface UseArtPlayerOptions {
   /** 起播位置（秒）：画中画从主播放器切过去时接着播，而不是从 0 开始 */
   startAt?: number
   /**
+   * 续播（A-03）用：起播位置小于 5 秒、或离结尾不足 10 秒时不跳，
+   * 当作从头播（画中画不传这个，它总是要接着刚才的位置）。
+   */
+  startAtSkipNearEnd?: boolean
+  /** 真正执行了起播 seek 后回调：播放页据此弹出「已从 12:34 继续播放」 */
+  onStartAt?: (seconds: number) => void
+  /**
    * 控制条右下的「快退 / 快进」步长（秒）：传 15 就挂这两颗按钮。
    * 主播放器靠键盘左右键，不用挂；画中画小窗没有键盘热键，才需要点得动。
    */
@@ -196,6 +203,8 @@ export function useArtPlayer({
   onPip,
   compact = false,
   startAt,
+  startAtSkipNearEnd = false,
+  onStartAt,
   seekStep
 }: UseArtPlayerOptions): ArtPlayerHandle {
   const artRef = useRef<Artplayer | null>(null)
@@ -210,8 +219,13 @@ export function useArtPlayer({
   const pipRef = useRef(onPip)
   const typeRef = useRef(type)
   const showEpisodesRef = useRef(showEpisodes)
-  /** 起播位置只在创建实例时用一次，之后换集不再套用 */
+  /** 起播位置只在创建实例时用一次，之后换集 / 重试都不再套用 */
   const startAtRef = useRef(startAt)
+  /** 这次会话是否已经尝试过起播 seek（重试重建时不再跳回老位置） */
+  const startAppliedRef = useRef(false)
+  /** 续播模式：太靠前 / 太靠后都不跳（见 startAtSkipNearEnd） */
+  const startAtSkipRef = useRef(startAtSkipNearEnd)
+  const onStartAtRef = useRef(onStartAt)
   /** 快退 / 快进的步长：创建实例时随按钮注册，之后不变 */
   const seekStepRef = useRef(seekStep)
   /**
@@ -268,6 +282,11 @@ export function useArtPlayer({
     pipRef.current = onPip
     typeRef.current = type
     showEpisodesRef.current = showEpisodes
+    startAtSkipRef.current = startAtSkipNearEnd
+    onStartAtRef.current = onStartAt
+    // 起播位置可能比播放器实例晚到（详情 / 选集先就绪才有地址），创建之前一直跟着 props 走；
+    // 已经 seek 过（或判定不该跳）之后就不再套用，重试重建也不会跳回老位置
+    if (startAt !== undefined && !startAppliedRef.current) startAtRef.current = startAt
   })
 
   useEffect(() => {
@@ -463,12 +482,21 @@ export function useArtPlayer({
       }))
     }
 
-    // 从主播放器切进画中画时接着播：等元数据到了再 seek，早了会被 clamp 回 0
+    // 从主播放器切进画中画时接着播：等元数据到了再 seek，早了会被 clamp 回 0。
+    // 续播（A-03）还要看时长：太靠前 / 离结尾不足 10 秒就不跳，当作从头播。
     const startFrom = startAtRef.current ?? 0
     if (startFrom > 1) {
       instance.once('video:loadedmetadata', () => {
         if (artRef.current !== instance) return
+        startAppliedRef.current = true
+        startAtRef.current = undefined
+        const duration = Number(instance.duration)
+        if (startAtSkipRef.current) {
+          if (startFrom < 5) return
+          if (Number.isFinite(duration) && duration > 0 && startFrom > duration - 10) return
+        }
         instance.currentTime = startFrom
+        onStartAtRef.current?.(startFrom)
       })
     }
 

@@ -2011,3 +2011,178 @@ button {
   gap: 8px;
   margin-top: 18px;
 }
+
+/* ── 续播提示（A-03） ── */
+
+.player-resume-chip {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 8px 5px 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 34%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, #0c0f13 78%, transparent);
+  color: var(--text);
+  font-size: 11.5px;
+  line-height: 1.5;
+  backdrop-filter: blur(8px);
+  box-shadow: 0 10px 24px -18px rgb(0 0 0 / 70%);
+}
+
+.player-resume-chip button {
+  padding: 2px 9px;
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+  font-family: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.player-resume-chip button:hover {
+  background: color-mix(in srgb, var(--accent) 26%, transparent);
+}
+
+/* ── 剧集进度标记（A-05） ── */
+
+.episode-watch {
+  position: absolute;
+  right: 4px;
+  bottom: 2px;
+  left: 4px;
+  height: 2px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: color-mix(in srgb, currentColor 22%, transparent);
+  pointer-events: none;
+}
+
+.episode-watch i {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: currentColor;
+}
+
+/* 已看完：左下角一颗实心点，和缓存状态圆点（右下）错开 */
+.episode-watch.is-done {
+  top: auto;
+  right: auto;
+  bottom: 5px;
+  left: 5px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.episode-cell.is-watched {
+  color: color-mix(in srgb, var(--text) 78%, transparent);
+}
+
+/* ── 播放队列（A-09） ── */
+
+.queue-panel {
+  display: flex;
+  height: 100%;
+  flex-direction: column;
+}
+
+.queue-list {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  overflow-y: auto;
+  padding: 2px 2px 8px;
+}
+
+.queue-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 8px;
+  transition: background-color 0.15s ease;
+}
+
+.queue-item:hover {
+  background: var(--surface-muted);
+}
+
+.queue-item.is-active {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.queue-item-play {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 6px;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.queue-item.is-active .queue-item-play {
+  color: var(--accent);
+}
+
+.queue-item-icon {
+  flex: none;
+  font-size: 14px;
+  opacity: 0.75;
+}
+
+.queue-item-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.queue-item-remove {
+  flex: none;
+  padding: 4px 8px;
+  border: 0;
+  background: none;
+  color: var(--text-muted);
+  font-size: 11px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.queue-item:hover .queue-item-remove,
+.queue-item-remove:focus-visible {
+  opacity: 1;
+}
+
+.queue-item-remove:hover {
+  color: var(--text);
+}
+
+.queue-actions {
+  flex: none;
+  padding: 8px 2px 2px;
+  border-top: 1px solid var(--border);
+}
+
+/* 队列 tab：与剧集页同一套内边距，列表自己滚 */
+.player-panel-body.is-queue {
+  overflow: hidden;
+  padding: 14px;
+}

@@ -35,7 +35,8 @@ const BACKUP_ERRORS: Record<string, string> = {
 }
 
 function describeCounts(counts: BackupCounts): string {
-  return `${counts.sites} 个站点 · ${counts.siteCategories} 个在线分类 · ${counts.categories} 个本地分类 · ${counts.bindings} 条绑定 · ${counts.schedules} 条采集计划`
+  const favorites = counts.favorites > 0 ? ` · ${counts.favorites} 条收藏` : ''
+  return `${counts.sites} 个站点 · ${counts.siteCategories} 个在线分类 · ${counts.categories} 个本地分类 · ${counts.bindings} 条绑定 · ${counts.schedules} 条采集计划${favorites}`
 }
 
 /**

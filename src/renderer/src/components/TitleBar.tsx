@@ -6,6 +6,7 @@ import {
   CompassOutlined,
   CompressOutlined,
   FireOutlined,
+  HeartOutlined,
   MinusOutlined,
   SearchOutlined,
   SettingOutlined
@@ -154,6 +155,17 @@ function TitleBar({ view, onNavigate }: TitleBarProps): React.JSX.Element {
       </nav>
 
       <div className="titlebar-actions">
+        <button
+          type="button"
+          className={`titlebar-action${view === 'favorites' ? ' is-active' : ''}`}
+          onClick={() => onNavigate('favorites')}
+          title="收藏"
+          aria-label="收藏"
+          aria-current={view === 'favorites' ? 'page' : undefined}
+        >
+          <HeartOutlined />
+        </button>
+
         <button
           type="button"
           className={`titlebar-action${view === 'downloads' ? ' is-active' : ''}`}

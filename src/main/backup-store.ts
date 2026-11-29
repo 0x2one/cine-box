@@ -17,8 +17,12 @@ import { isValidDailyTime } from './schedule-time'
 
 /** 备份文件的格式标记与版本，恢复时用来识别与兼容 */
 const BACKUP_FORMAT = 'cine-box-backup'
-/** 版本 2：增加 collect_schedules；版本 1 备份按空计划恢复 */
-const BACKUP_VERSION = 2
+/**
+ * 版本 2：增加 collect_schedules；版本 1 备份按空计划恢复。
+ * 版本 3：增加 favorites（收藏）；旧备份按空收藏恢复。
+ * 观看进度（playback_progress）是设备本地数据，**不进备份**，恢复时也不会动它。
+ */
+const BACKUP_VERSION = 3
 /** 备份目录（与数据库同级），文件是明文 JSON，方便分享与跨版本恢复 */
 const BACKUP_DIR = 'Backups'
 const FILE_PREFIX = 'cine-box-backup-'
@@ -34,6 +38,8 @@ export interface BackupCounts {
   categories: number
   bindings: number
   schedules: number
+  /** 收藏（A-06）；旧备份没有这一项时为 0 */
+  favorites: number
 }
 
 /** 一条备份记录：磁盘上的一个 JSON 文件 */
@@ -124,6 +130,19 @@ interface BackupData {
   categories: VideoCategoryRow[]
   bindings: BindingRow[]
   schedules: ScheduleRow[]
+  /** 收藏（A-06）：按 video_key 稳定键存，与缓存 id 无关 */
+  favorites: FavoriteRow[]
+}
+
+interface FavoriteRow {
+  videoKey: string
+  videoId: number
+  name: string
+  createdAt: string
+  seenEpisodeCount: number
+  seenSourceCount: number
+  hasUpdate: boolean
+  lastUpdateAt: string
 }
 
 interface BackupDocument {
@@ -235,6 +254,13 @@ FROM collect_schedules
 ORDER BY created_at ASC, rowid ASC
 `
 
+const SELECT_FAVORITES = `
+SELECT video_key, video_id, name, created_at, seen_episode_count, seen_source_count,
+       has_update, last_update_at
+FROM favorites
+ORDER BY created_at ASC, rowid ASC
+`
+
 const INSERT_SITE = `
 INSERT INTO sites
   (id, name, display, address, format, remark, online_search, disabled, adult, created_at, updated_at)
@@ -262,6 +288,13 @@ INSERT INTO collect_schedules
   (site_id, mode, fetch_range, timing, interval_minutes, daily_time, enabled, cache_detail,
    resume_on_startup, page_size, next_run_at, last_run_at, created_at, updated_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+`
+
+const INSERT_FAVORITE = `
+INSERT INTO favorites
+  (video_key, video_id, name, created_at, seen_episode_count, seen_source_count,
+   has_update, last_update_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 `
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -293,13 +326,19 @@ function countsOf(data: BackupData): BackupCounts {
     siteCategories: data.siteCategories.length,
     categories: data.categories.length,
     bindings: data.bindings.length,
-    schedules: data.schedules.length
+    schedules: data.schedules.length,
+    favorites: data.favorites.length
   }
 }
 
 function totalOf(counts: BackupCounts): number {
   return (
-    counts.sites + counts.siteCategories + counts.categories + counts.bindings + counts.schedules
+    counts.sites +
+    counts.siteCategories +
+    counts.categories +
+    counts.bindings +
+    counts.schedules +
+    counts.favorites
   )
 }
 
@@ -512,6 +551,35 @@ function parseSchedules(value: unknown, siteIds: Set<string>): ScheduleRow[] | n
   return rows
 }
 
+/** 收藏：旧备份（版本 1 / 2）没有该数组时按空收藏处理 */
+function parseFavorites(value: unknown): FavoriteRow[] | null {
+  if (value === undefined) return []
+  if (!Array.isArray(value)) return null
+  const rows: FavoriteRow[] = []
+  const keys = new Set<string>()
+  for (const item of value) {
+    if (!isRecord(item)) return null
+    const videoKey = requiredText(item.videoKey, 400)
+    const name = requiredText(item.name, 200)
+    if (!videoKey || !name || keys.has(videoKey)) return null
+    const videoId = Number(item.videoId)
+    if (!Number.isInteger(videoId) || videoId <= 0) return null
+    const createdAt = timestamp(item.createdAt, new Date().toISOString())
+    keys.add(videoKey)
+    rows.push({
+      videoKey,
+      videoId,
+      name,
+      createdAt,
+      seenEpisodeCount: Math.max(0, Math.floor(Number(item.seenEpisodeCount) || 0)),
+      seenSourceCount: Math.max(0, Math.floor(Number(item.seenSourceCount) || 0)),
+      hasUpdate: item.hasUpdate === true,
+      lastUpdateAt: optionalText(item.lastUpdateAt, 40)
+    })
+  }
+  return rows
+}
+
 /** 校验整份备份；任何一行对不上都拒绝，避免只恢复一半数据 */
 function parseBackup(raw: unknown): ParseResult {
   if (!isRecord(raw) || raw.format !== BACKUP_FORMAT) return invalid()
@@ -537,8 +605,10 @@ function parseBackup(raw: unknown): ParseResult {
   if (!bindings) return invalid()
   const schedules = parseSchedules(raw.data.schedules, siteIds)
   if (!schedules) return invalid()
+  const favorites = parseFavorites(raw.data.favorites)
+  if (!favorites) return invalid()
 
-  const data: BackupData = { sites, siteCategories, categories, bindings, schedules }
+  const data: BackupData = { sites, siteCategories, categories, bindings, schedules, favorites }
   const createdAt = timestamp(raw.createdAt, new Date().toISOString())
   return {
     ok: true,
@@ -658,7 +728,33 @@ function readState(database: DatabaseSync): BackupData {
       }
     })
 
-  return { sites, siteCategories, categories, bindings, schedules }
+  // 收藏：表可能还没建（老库第一次打开收藏页之前），建表语句在 favorite-store 里，
+  // 这里查不到就按空收藏备份，不让整个备份失败
+  const favorites: FavoriteRow[] = (() => {
+    try {
+      return database
+        .prepare(SELECT_FAVORITES)
+        .all()
+        .map((row) => {
+          const raw = row as Record<string, unknown>
+          return {
+            videoKey: String(raw.video_key ?? ''),
+            videoId: Number(raw.video_id ?? 0),
+            name: String(raw.name ?? ''),
+            createdAt: timestamp(raw.created_at, new Date().toISOString()),
+            seenEpisodeCount: Number(raw.seen_episode_count ?? 0),
+            seenSourceCount: Number(raw.seen_source_count ?? 0),
+            hasUpdate: Number(raw.has_update ?? 0) !== 0,
+            lastUpdateAt: String(raw.last_update_at ?? '')
+          }
+        })
+        .filter((row) => row.videoKey !== '')
+    } catch {
+      return []
+    }
+  })()
+
+  return { sites, siteCategories, categories, bindings, schedules, favorites }
 }
 
 /** 自引用外键要求父分类先插入，按层级从浅到深写入 */
@@ -687,6 +783,12 @@ function applyState(database: DatabaseSync, data: BackupData): void {
     tx.exec('DELETE FROM site_categories')
     tx.exec('DELETE FROM video_categories')
     tx.exec('DELETE FROM sites')
+    // 收藏只覆盖自己这张表；观看进度是设备本地数据，恢复备份不会动它
+    try {
+      tx.exec('DELETE FROM favorites')
+    } catch {
+      // 极老的库还没建这张表：跳过（下面的插入同样会被跳过）
+    }
 
     const insertSite = tx.prepare(INSERT_SITE)
     for (const row of data.sites) {
@@ -760,6 +862,20 @@ function applyState(database: DatabaseSync, data: BackupData): void {
         row.videoCategoryId,
         row.createdAt,
         row.updatedAt
+      )
+    }
+
+    const insertFavorite = tx.prepare(INSERT_FAVORITE)
+    for (const row of data.favorites) {
+      insertFavorite.run(
+        row.videoKey,
+        row.videoId,
+        row.name,
+        row.createdAt,
+        row.seenEpisodeCount,
+        row.seenSourceCount,
+        row.hasUpdate ? 1 : 0,
+        row.lastUpdateAt
       )
     }
   })

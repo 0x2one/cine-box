@@ -10,7 +10,15 @@ function readStartView(): AppStartView {
 const api = {
   app: {
     info: (): Promise<AppInfo> => ipcRenderer.invoke('app:info'),
-    startView: (): AppStartView => readStartView()
+    startView: (): AppStartView => readStartView(),
+    /** 点击系统通知后主进程推来的页面（下载中心 / 收藏 / 控制台） */
+    onNavigate: (callback: (route: string) => void): (() => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, route: string): void => callback(route)
+      ipcRenderer.on('app:navigate', handler)
+      return () => {
+        ipcRenderer.removeListener('app:navigate', handler)
+      }
+    }
   },
   player: {
     /** 打开独立播放窗：已打开时把新的一集推过去，不另开窗口 */
@@ -25,7 +33,59 @@ const api = {
       return () => {
         ipcRenderer.removeListener('player:load', handler)
       }
+    },
+    /** 队列播完当前项：切到下一部（队列为空时返回 QUEUE_END） */
+    next: (): Promise<PlayerOpenResult> => ipcRenderer.invoke('player:next'),
+    /** 队列面板：播放指定项 */
+    playQueueItem: (index: number): Promise<PlayerOpenResult> =>
+      ipcRenderer.invoke('player:queue:play', index),
+    /** 队列面板：移除一项 */
+    removeQueueItem: (index: number): Promise<PlayerQueueState> =>
+      ipcRenderer.invoke('player:queue:remove', index),
+    /** 队列面板：清空 */
+    clearQueue: (): Promise<PlayerQueueState> => ipcRenderer.invoke('player:queue:clear'),
+    /** 队列变化：移除 / 清空 / 播完切下一项后同步面板 */
+    onQueue: (callback: (state: PlayerQueueState) => void): (() => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, state: PlayerQueueState): void =>
+        callback(state)
+      ipcRenderer.on('player:queue', handler)
+      return () => {
+        ipcRenderer.removeListener('player:queue', handler)
+      }
     }
+  },
+  /** 观看进度（A-01 / A-02）：播放页上报、首页「继续观看」、剧集面板标记 */
+  watch: {
+    /** 常规上报（invoke，带返回值）；关窗最后一下用 report（send，不等返回） */
+    progress: (input: WatchProgressInput): Promise<WatchSaveResult> =>
+      ipcRenderer.invoke('watch:progress', input),
+    report: (input: WatchProgressInput): void => ipcRenderer.send('watch:progress', input),
+    /** 最近在看（未看完）的，每个视频只留最后一集 */
+    recent: (options?: { limit?: number }): Promise<WatchRecentResult> =>
+      ipcRenderer.invoke('watch:recent', options),
+    /** 某个视频所有集的进度：剧集面板画进度条 */
+    forVideo: (videoId: number): Promise<WatchForVideoResult> =>
+      ipcRenderer.invoke('watch:forVideo', videoId),
+    /** 最近一条未看完的进度（自动续播 / 继续播放按钮） */
+    latest: (videoId: number): Promise<WatchLatestResult> =>
+      ipcRenderer.invoke('watch:latest', videoId),
+    /** 清除单个视频 / 全部进度 */
+    clear: (input: WatchClearInput): Promise<{ ok: boolean; removed: number }> =>
+      ipcRenderer.invoke('watch:clear', input)
+  },
+  /** 收藏（A-06）与追剧更新（A-07） */
+  favorites: {
+    list: (): Promise<FavoriteListResult> => ipcRenderer.invoke('favorites:list'),
+    /** 一次取全部收藏 key：列表页给卡片打标 */
+    keys: (): Promise<{ ok: boolean; keys: string[] }> => ipcRenderer.invoke('favorites:keys'),
+    toggle: (input: { videoId: number }): Promise<FavoriteToggleResult> =>
+      ipcRenderer.invoke('favorites:toggle', input),
+    /** 按 name_key 取消收藏（缓存里已经找不到的占位条目用） */
+    remove: (videoKey: string): Promise<{ ok: boolean; removed: number }> =>
+      ipcRenderer.invoke('favorites:remove', videoKey),
+    /** 打开播放后清除更新角标 */
+    markSeen: (videoId: number): Promise<{ ok: boolean }> =>
+      ipcRenderer.invoke('favorites:markSeen', videoId)
   },
   /** 画中画小窗：自己的置顶窗口，标题条写片名 + 集数（浏览器原生画中画改不了那颗来源标签） */
   pip: {
@@ -90,6 +150,12 @@ const api = {
       ipcRenderer.invoke('settings:setDefaultPicSite', value),
     setCollectConcurrency: (value: number): Promise<AppSettings> =>
       ipcRenderer.invoke('settings:setCollectConcurrency', value),
+    /** 打开视频时自动续播（普通卡片入口），下一次打开视频生效 */
+    setAutoResume: (value: boolean): Promise<AppSettings> =>
+      ipcRenderer.invoke('settings:setAutoResume', value),
+    /** 系统通知总开关 */
+    setNotifications: (value: boolean): Promise<AppSettings> =>
+      ipcRenderer.invoke('settings:setNotifications', value),
     setNetwork: (value: NetworkSettings): Promise<SetNetworkResult> =>
       ipcRenderer.invoke('settings:setNetwork', value),
     testNetwork: (input: NetworkTestInput): Promise<NetworkTestResult> =>
@@ -442,8 +508,7 @@ const api = {
     state: (): Promise<CastState> => ipcRenderer.invoke('cast:state'),
     /** 会话状态变化：起播 / 暂停 / 停止 / 设备离线 */
     onChange: (callback: (state: CastState) => void): (() => void) => {
-      const handler = (_event: Electron.IpcRendererEvent, state: CastState): void =>
-        callback(state)
+      const handler = (_event: Electron.IpcRendererEvent, state: CastState): void => callback(state)
       ipcRenderer.on('cast:changed', handler)
       return () => {
         ipcRenderer.removeListener('cast:changed', handler)

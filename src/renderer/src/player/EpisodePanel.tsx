@@ -63,6 +63,8 @@ interface EpisodePanelProps {
    * 多选批量时 done、active 的集不可再选。
    */
   cacheStates: Map<number, 'done' | 'active' | 'paused' | 'failed'>
+  /** 当前线路每集的观看进度：右下角 2px 进度条，看完显示实心点（A-05） */
+  watchStates: Map<number, { percent: number; finished: boolean }>
   /** 批量入队请求进行中 */
   cacheBusy: boolean
   /** 提交多选缓存（参数是原始 episodes 下标） */
@@ -115,6 +117,7 @@ function EpisodePanel({
   naming,
   category,
   cacheStates,
+  watchStates,
   cacheBusy,
   onCacheEpisodes
 }: EpisodePanelProps): React.JSX.Element {
@@ -501,6 +504,7 @@ function EpisodePanel({
           const label = labels[index]
           const active = index === episodeIndex
           const tone = cacheStates.get(episode.index)
+          const watched = watchStates.get(episode.index)
           const checked = selected.has(episode.index)
           const locked = selecting && !selectable(episode.index)
           const cacheHint =
@@ -519,11 +523,17 @@ function EpisodePanel({
               type="button"
               className={`episode-cell${active ? ' is-active' : ''}${label?.text ? ' is-text' : ''}${
                 tone ? ` is-cache-${tone}` : ''
-              }${selecting ? ' is-selecting' : ''}${checked ? ' is-selected' : ''}${
-                locked ? ' is-cache-locked' : ''
-              }`}
+              }${watched?.finished ? ' is-watched' : ''}${
+                selecting ? ' is-selecting' : ''
+              }${checked ? ' is-selected' : ''}${locked ? ' is-cache-locked' : ''}`}
               data-ordinal={index + 1}
-              title={`${episode.name || `第 ${index + 1} ${naming.unit}`}${cacheHint}`}
+              title={`${episode.name || `第 ${index + 1} ${naming.unit}`}${cacheHint}${
+                watched?.finished
+                  ? ' · 已看完'
+                  : watched && watched.percent > 0
+                    ? ` · 已看 ${Math.min(99, Math.round(watched.percent))}%`
+                    : ''
+              }`}
               aria-current={active ? 'true' : undefined}
               aria-pressed={selecting ? checked : undefined}
               onClick={() => {
@@ -536,6 +546,13 @@ function EpisodePanel({
             >
               <span className="episode-num">{label?.main}</span>
               {label?.caption && <span className="episode-caption">{label.caption}</span>}
+              {watched?.finished ? (
+                <span className="episode-watch is-done" aria-hidden="true" />
+              ) : watched && watched.percent > 0 ? (
+                <span className="episode-watch" aria-hidden="true">
+                  <i style={{ width: `${Math.min(99, Math.max(2, watched.percent))}%` }} />
+                </span>
+              ) : null}
               {active && (
                 <span className="episode-bars" aria-hidden="true">
                   <i />

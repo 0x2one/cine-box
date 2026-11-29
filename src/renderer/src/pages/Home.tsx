@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button, Spin } from 'antd'
 import { ArrowUpOutlined, CaretRightFilled } from '@ant-design/icons'
 import FallbackImage from '../components/FallbackImage'
+import ContinueWatching from '../components/ContinueWatching'
 import HomePicture from '../components/HomePicture'
 import VideoCard from '../components/VideoCard'
 import { readLastFeed, writeLastFeed } from '../lib/feed-cache'
@@ -337,6 +338,7 @@ function HomeRail({
             intro={item.intro}
             actors={item.actors}
             latestTime={item.latestTime}
+            favorited={item.favorited}
             ariaHidden={looping && index >= items.length}
           />
         ))}
@@ -685,6 +687,7 @@ function HomeLatest({
                 intro={item.introExcerpt}
                 actors={item.vodActor}
                 latestTime={item.latestTime}
+                favorited={item.favorited}
               />
             ))}
           </div>
@@ -738,6 +741,8 @@ function HomeView({
   const [feed, setFeed] = useState<HomeFeed | null>(readLastFeed())
   const [loading, setLoading] = useState(readLastFeed() === null)
   const [failed, setFailed] = useState(false)
+  /** 「继续观看」有没有条目：有的话就不显示「推荐页还没有内容」的空状态 */
+  const [hasContinue, setHasContinue] = useState(false)
   const [index, setIndex] = useState(0)
   const [swapping, setSwapping] = useState(false)
   const [paused, setPaused] = useState(false)
@@ -923,7 +928,7 @@ function HomeView({
       .filter((entry) => entry.items.length > 0)
   }, [sections])
 
-  const hasContent = posters.length > 0 || railSections.length > 0
+  const hasContent = posters.length > 0 || railSections.length > 0 || hasContinue
 
   const meta = current
     ? [
@@ -1053,6 +1058,9 @@ function HomeView({
               </div>
             </section>
           )}
+
+          {/* 继续观看（A-04）：放在海报叠层和分类轨道之间，空数据时整块不渲染 */}
+          <ContinueWatching active={active} onItemsChange={setHasContinue} />
 
           {railSections.map(({ section, items }) => (
             <HomeRail

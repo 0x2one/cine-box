@@ -355,6 +355,8 @@ export interface VideoListItem {
   homeSections?: { categoryId: string; title: string }[]
   /** 已加入搜索页底部推荐（控制台视频列表用，由 IPC 层补齐） */
   inSearch?: boolean
+  /** 已收藏（由 IPC 层按 favorites 的 name_key 批量补齐） */
+  favorited?: boolean
   /** 视频所属的本地一级分类（按绑定关系推导，顺序跟分类树一致；推荐只允许进这些分类） */
   boundCategoryIds?: string[]
   /** 绑定后的本地分类路径；展示侧只统计启用站点，控制台 includeDisabledSites 时包含禁用站点 */

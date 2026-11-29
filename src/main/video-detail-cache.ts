@@ -243,8 +243,10 @@ export function createVideoDetailCache(options: {
   /** 清空 / 删站点时递增，阻止在途写入落盘 */
   epoch: () => number
   bumpEpoch: () => void
+  /** 详情文件写入成功：主进程据此回填集数（A-07 追剧更新） */
+  onDetailWritten?: (videoId: number, detail: CachedVideoDetail) => void
 }): VideoDetailCache {
-  const { rootDir, store, listSites, epoch, bumpEpoch } = options
+  const { rootDir, store, listSites, epoch, bumpEpoch, onDetailWritten } = options
   /**
    * 回收目录：整目录先 rename 到这里，再后台慢慢删。
    * 同一卷上 rename 是瞬时的，而删 5 万个文件要好几分钟——清缓存 / 删站点之后马上开始的
@@ -420,6 +422,14 @@ export function createVideoDetailCache(options: {
       detailError: '',
       detailHash: hash
     })
+    // 集数回填：取所有线路里最长的那条（不同站点对同一部剧的线路数可能不一样）
+    const episodes = body.playLines.reduce((max, line) => Math.max(max, line.episodes.length), 0)
+    if (episodes > 0) store.setEpisodeCount(source.videoId, episodes)
+    try {
+      onDetailWritten?.(source.videoId, body)
+    } catch {
+      // 追剧检测失败不影响详情缓存本身
+    }
     return bytes
   }
 

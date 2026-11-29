@@ -164,6 +164,29 @@
   font-weight: 500;
 }
 
+/* 连播当前结果（A-09）：吸顶头部里的一颗轻量按钮 */
+.search-playall {
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    color 0.15s ease,
+    background-color 0.15s ease;
+}
+
+.search-playall:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-muted);
+  color: var(--text);
+}
+
 /* ── 检索方式：在线 / 本地，按钮式单选组（不用开关） ── */
 
 .search-mode {

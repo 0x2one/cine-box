@@ -31,6 +31,7 @@ import {
   LaptopOutlined,
   LinkOutlined,
   MoonOutlined,
+  PlayCircleOutlined,
   ReloadOutlined,
   SafetyCertificateOutlined,
   SaveOutlined,
@@ -49,7 +50,15 @@ import { AboutPanel } from './About'
 import McpPanel from './McpPanel'
 
 type SettingsSection =
-  'preferences' | 'content' | 'network' | 'mcp' | 'shortcut' | 'download' | 'storage' | 'about'
+  | 'preferences'
+  | 'playback'
+  | 'content'
+  | 'network'
+  | 'mcp'
+  | 'shortcut'
+  | 'download'
+  | 'storage'
+  | 'about'
 
 const NAV_ITEMS: {
   key: SettingsSection
@@ -59,6 +68,7 @@ const NAV_ITEMS: {
   // 顺序：通用偏好 → 操作方式 → 网络 / MCP → 下载 → 存储 → 内容 → 关于，
   // 从「怎么用这个应用」一路收到「它从哪来」，最不常改的放在最后。
   { key: 'preferences', label: '偏好设置', icon: SettingOutlined },
+  { key: 'playback', label: '播放', icon: PlayCircleOutlined },
   { key: 'shortcut', label: '快捷键', icon: ThunderboltOutlined },
   { key: 'network', label: '网络', icon: GlobalOutlined },
   { key: 'mcp', label: 'MCP', icon: ApiOutlined },
@@ -70,6 +80,7 @@ const NAV_ITEMS: {
 
 const SECTION_META: Record<SettingsSection, { title: string; desc: string }> = {
   preferences: { title: '偏好设置', desc: '启动、关闭、更新与外观' },
+  playback: { title: '播放', desc: '续播与播放行为' },
   content: { title: '内容', desc: '18+ 内容是否在展示端出现' },
   network: { title: '网络', desc: '代理与网络连接' },
   mcp: { title: 'MCP', desc: '外部 AI 客户端接入本机服务' },
@@ -128,7 +139,7 @@ function ToggleRow({
   title,
   description
 }: {
-  field: 'openAtLogin' | 'closeToTray' | 'autoDownload'
+  field: 'openAtLogin' | 'closeToTray' | 'autoDownload' | 'autoResume' | 'notifications'
   title: string
   description: string
 }): React.JSX.Element {
@@ -154,7 +165,11 @@ function ToggleRow({
         ? window.api.settings.setOpenAtLogin(value)
         : field === 'closeToTray'
           ? window.api.settings.setCloseToTray(value)
-          : window.api.settings.setAutoDownload(value)
+          : field === 'autoDownload'
+            ? window.api.settings.setAutoDownload(value)
+            : field === 'autoResume'
+              ? window.api.settings.setAutoResume(value)
+              : window.api.settings.setNotifications(value)
     void request.then((settings) => setChecked(settings[field]))
   }
 
@@ -363,8 +378,35 @@ function PreferencesPanel(): React.JSX.Element {
           title="自动下载更新"
           description="检测到新版本后自动下载，安装前仍会征求你的确认"
         />
+        <ToggleRow
+          field="notifications"
+          title="系统通知"
+          description="下载完成、收藏有新集、采集失败时弹系统通知；只在主窗口没有焦点时提醒"
+        />
       </SettingsCard>
     </>
+  )
+}
+
+/* ── 播放 ── */
+
+/**
+ * 播放偏好（A-03）：目前只有「打开视频时自动续播」。
+ * 默认关：普通卡片一律从头播，只有「继续观看」入口与播放页自己的「继续播放」会带进度；
+ * 打开后普通卡片也会接着上次的位置。改动在下一次打开视频时生效，不用重启。
+ */
+function PlaybackPanel(): React.JSX.Element {
+  return (
+    <SettingsCard>
+      <ToggleRow
+        field="autoResume"
+        title="打开视频时自动续播"
+        description="从推荐 / 找片看 / 搜索的卡片打开视频时，如果有观看历史就接着上次的位置播；关闭时只有「继续观看」入口续播"
+      />
+      <div className="settings-note">
+        「继续观看」入口始终续播，不受这个开关影响；在播放页点「从头播放」会把进度清零。
+      </div>
+    </SettingsCard>
   )
 }
 
@@ -1459,6 +1501,7 @@ function Settings({ onBack }: { onBack: () => void }): React.JSX.Element {
             <p className="settings-panel-desc">{meta.desc}</p>
           </div>
           {section === 'preferences' && <PreferencesPanel />}
+          {section === 'playback' && <PlaybackPanel />}
           {section === 'content' && <ContentPanel />}
           {section === 'network' && <NetworkPanel />}
           {section === 'mcp' && <McpPanel />}

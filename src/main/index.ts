@@ -21,6 +21,14 @@ import { createAppSettingsStore, DEFAULT_SHOW_SHORTCUT } from './app-settings'
 import { createCacheManager } from './app-cache'
 import { createBackupStore, type RestoreSource } from './backup-store'
 import { createBindingStore, type BindingTarget } from './binding-store'
+import { createFavoriteStore } from './favorite-store'
+import { createNotificationService } from './notifications'
+import {
+  createWatchStore,
+  type WatchClearInput,
+  type WatchProgressInput,
+  type WatchProgressRow
+} from './watch-store'
 import {
   createCategoryStore,
   type CategoryPlacement,
@@ -141,12 +149,31 @@ const categoryStore = createCategoryStore(databaseFile)
 const bindingStore = createBindingStore(databaseFile)
 // 备份文件与数据库同目录：userData/Data/Backups
 const backupStore = createBackupStore(databaseFile, app.getVersion())
+// 系统通知（A-08）：下载完成 / 追剧更新 / 采集失败；只在主窗口没有焦点时弹
+const notifications = createNotificationService({
+  enabled: () => appSettingsStore.get().notifications,
+  isWindowFocused: () => Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused()),
+  showWindow: () => showMainWindow(),
+  sendRoute: (route) => sendToRenderer('app:navigate', route)
+})
 // 视频缓存库与详情文件单独存放，可整体清理，不影响站点/分类/计划
 const videoCacheFile = join(app.getPath('userData'), 'Data', 'video-cache.db')
 const videoRoot = join(app.getPath('userData'), 'Data', 'videos')
 const videoStore = createVideoCacheStore(videoCacheFile, {
   // 采集重算 pic 时读当前配置，改配置立即生效、不用重启
   defaultPicSiteId: () => appSettingsStore.get().defaultPicSiteId
+})
+// 观看进度与收藏：和站点 / 分类同一个业务库，用 name_key 做稳定键（A-01 / A-06）
+const watchStore = createWatchStore(databaseFile, (videoId) => videoStore.getVideoIdentity(videoId))
+const favoriteStore = createFavoriteStore(databaseFile, (videoId) => {
+  const identity = videoStore.getVideoIdentity(videoId)
+  if (!identity) return null
+  const counts = videoStore.listVideoCounts([videoId])[0]
+  return {
+    ...identity,
+    episodeCount: counts?.episodeCount ?? 0,
+    sourceCount: counts?.sourceCount ?? 0
+  }
 })
 const scheduleStore = createCollectScheduleStore(databaseFile)
 const collectLogs = createCollectLogStore(
@@ -161,7 +188,9 @@ const detailCache = createVideoDetailCache({
   epoch: () => cacheEpoch,
   bumpEpoch: () => {
     cacheEpoch += 1
-  }
+  },
+  // 详情写完后回填集数（A-07），并静默对一次收藏的更新角标
+  onDetailWritten: () => scheduleFavoriteReconcile(false)
 })
 const collector = createVideoCollector({
   store: videoStore,
@@ -176,6 +205,17 @@ const collector = createVideoCollector({
     // 采集每落一页都会推一次进度：新片进来推荐页的轨道就该变，缓存作废
     invalidateHomeFeed()
     sendToRenderer('videos:collect:progress', progress)
+    // 采集失败在别的窗口也能知道；同一任务只报一次（status 从别处变成 error）
+    if (progress.status === 'error') {
+      const site = siteStore.list().find((item) => item.id === progress.siteId)
+      notifications.notify({
+        title: '采集失败',
+        body: `${site?.display || site?.name || '站点'}：${progress.error || '采集任务出错'}`,
+        route: 'console'
+      })
+    }
+    // 一次采集跑完：对一遍收藏的更新角标，只发一条聚合通知（A-07）
+    if (progress.status === 'done') scheduleFavoriteReconcile(true)
   }
 })
 const scheduler = createCollectScheduler({
@@ -194,8 +234,22 @@ const downloadStore = createDownloadStore({
   directory: () => appSettingsStore.get().downloadPath,
   // 结构变化（增 / 删）才重拉列表；进度走轻量的 downloads:progress，避免整页重排
   onChange: () => broadcastRenderer('downloads:changed'),
-  onProgress: (record) => broadcastRenderer('downloads:progress', record)
+  onProgress: (record) => {
+    broadcastRenderer('downloads:progress', record)
+    // 同一条记录在下载阶段会推很多次，只在「变成 done」那一刻通知一次
+    const previous = downloadStatuses.get(record.id)
+    downloadStatuses.set(record.id, record.status)
+    if (record.status === 'done' && previous !== 'done') {
+      notifications.notify({
+        title: '缓存完成',
+        body: `${record.title}${record.episodeName ? ` · ${record.episodeName}` : ''} 已下载完成`,
+        route: 'downloads'
+      })
+    }
+  }
 })
+/** 下载记录上一次的状态：判断「刚变成 done」用 */
+const downloadStatuses = new Map<string, DownloadStatus>()
 // 离线缓存队列：并发读「设置 › 下载」，进度事件也广播给已打开的播放窗
 const downloadEngine = createDownloadEngine({
   store: downloadStore,
@@ -231,6 +285,25 @@ const playerWindows = createPlayerWindowManager({
   onClosed: () => {
     pipWindows?.close({ notify: false })
     void castService?.stop()
+  },
+  /**
+   * 「打开视频时自动续播」（设置 › 播放，默认关）：
+   * 普通卡片不带 startTime，开启后由这里补上最近一条没看完的进度。
+   * 「继续观看」入口自己带 startTime，不经过这里。
+   */
+  resumeFor: (videoId) => {
+    if (!appSettingsStore.get().autoResume || !videoCacheReady) return null
+    const identity = videoStore.getVideoIdentity(videoId)
+    if (!identity) return null
+    const row = watchStore.latestFor(identity.nameKey)
+    if (!row) return null
+    return {
+      startTime: row.position,
+      sourceId: row.sourceId,
+      lineIndex: row.lineIndex,
+      episodeIndex: row.episodeIndex,
+      episodeName: row.episodeName
+    }
   }
 })
 pipWindows = createPipWindowManager({
@@ -422,6 +495,23 @@ function isAdultVideoId(videoId: number): boolean {
 }
 
 /**
+ * 给一批视频行打上收藏标（卡片右上角心形）：收藏 key 只取一次，name_key 一页一次 IN 查询。
+ * 推荐 feed / 搜索推荐 / 列表 / 搜索都走这里，保证卡片状态一致。
+ */
+function markFavoriteItems(items: VideoListItem[]): VideoListItem[] {
+  if (items.length === 0) return items
+  const favoriteKeys = new Set(favoriteStore.keys())
+  if (favoriteKeys.size === 0) {
+    return items.map((item) => (item.favorited ? { ...item, favorited: false } : item))
+  }
+  const nameKeys = videoStore.listVideoNameKeys(items.map((item) => item.id))
+  return items.map((item) => ({
+    ...item,
+    favorited: favoriteKeys.has(nameKeys.get(item.id) ?? '')
+  }))
+}
+
+/**
  * 首页数据：配置 + 分类绑定 + 视频库解析成一份可以直接渲染的 feed。
  * 展示端取 'display'（不算总数、不含隐藏轨道、不带搜索推荐位），控制台取 'console'。
  */
@@ -447,15 +537,19 @@ function readHomeFeed(view: HomeFeedView): HomeFeedResult {
         },
         // 控制台要把禁用站点、18+ 的条目也读出来（否则会显示成「视频已丢失」）；展示端按可见口径
         videosByIds: (videoIds) =>
-          videoStore.listVideosByIds(videoIds, {
-            includeDisabledSites: view === 'console',
-            includeAdult: view === 'console'
-          }),
-        listVideos: (query, filters) =>
-          videoStore.listVideos(
+          markFavoriteItems(
+            videoStore.listVideosByIds(videoIds, {
+              includeDisabledSites: view === 'console',
+              includeAdult: view === 'console'
+            })
+          ),
+        listVideos: (query, filters) => {
+          const result = videoStore.listVideos(
             view === 'console' ? { ...query, includeAdult: true } : query,
             filters
-          ),
+          )
+          return { ...result, items: markFavoriteItems(result.items) }
+        },
         cacheReady: videoCacheReady
       },
       view
@@ -475,15 +569,19 @@ function readHomeSearch(view: HomeFeedView = 'display'): HomeSearchResult {
       config: homeStore.get().search,
       // 控制台要能看到 18+ / 禁用站点里的推荐条目，展示端按可见口径
       videosByIds: (videoIds) =>
-        videoStore.listVideosByIds(videoIds, {
-          includeDisabledSites: view === 'console',
-          includeAdult: view === 'console'
-        }),
-      listVideos: (query, filters) =>
-        videoStore.listVideos(
+        markFavoriteItems(
+          videoStore.listVideosByIds(videoIds, {
+            includeDisabledSites: view === 'console',
+            includeAdult: view === 'console'
+          })
+        ),
+      listVideos: (query, filters) => {
+        const result = videoStore.listVideos(
           view === 'console' ? { ...query, includeAdult: true } : query,
           filters
-        ),
+        )
+        return { ...result, items: markFavoriteItems(result.items) }
+      },
       cacheReady: videoCacheReady
     })
     return { ok: true, search }
@@ -491,6 +589,335 @@ function readHomeSearch(view: HomeFeedView = 'display'): HomeSearchResult {
     console.error('读取搜索推荐失败', error)
     return { ok: false, error: 'DB' }
   }
+}
+
+/* ── 观看进度 / 收藏（A-01 / A-06 / A-07） ── */
+
+/**
+ * 播放页的进度上报。
+ *
+ * - `token` 比当前播放载荷旧的一律丢掉：`player:load` 复用同一个窗口时，
+ *   旧会话卸载时的上报可能晚于新会话，不能让它把新进度盖回旧位置。
+ * - 缓存库不可用 / 视频已被删时不写脏数据（A-01 的 VIDEO_MISSING）。
+ */
+function saveWatchProgress(input: WatchProgressInput): {
+  ok: boolean
+  error?: string
+  row?: WatchProgressRow
+} {
+  if (!videoCacheReady) return { ok: false, error: 'VIDEO_MISSING' }
+  const token = Number(input?.token)
+  if (Number.isFinite(token) && token > 0 && token < playerWindows.token()) {
+    return { ok: false, error: 'STALE' }
+  }
+  return watchStore.save(input ?? ({} as WatchProgressInput))
+}
+
+/** 展示端「继续观看」的一条：进度 + 当前缓存里的视频信息 */
+interface WatchRecentEntry {
+  videoKey: string
+  videoId: number
+  name: string
+  pic: string
+  picCandidates: string[]
+  note: string
+  sourceId: number
+  lineIndex: number
+  episodeIndex: number
+  episodeName: string
+  position: number
+  duration: number
+  /** 0–100，播放页卡片底部进度条用 */
+  percent: number
+  updatedAt: string
+}
+
+/**
+ * 最近观看：每个视频只留最后一集，按更新时间倒序。
+ * 缓存 id 变了（清库重建 / 换版本）就按 `name_key` 反查新 id 并回填，
+ * 查不到的条目直接不出现（整块没有数据时展示端也不渲染）。
+ */
+function readWatchRecent(limit: number): { ok: boolean; items: WatchRecentEntry[] } {
+  if (!videoCacheReady) return { ok: true, items: [] }
+  const rows = watchStore.recent(limit)
+  if (rows.length === 0) return { ok: true, items: [] }
+  /** 同一部剧可能有多集都有进度，只留最近看的那一集 */
+  const byKey = new Map<string, WatchProgressRow>()
+  for (const row of rows) if (!byKey.has(row.videoKey)) byKey.set(row.videoKey, row)
+  let picks = [...byKey.values()]
+  // video_id 只用于加速，必须先核对 name_key：清库重建后 id 会从头分配，
+  // 老 id 可能已经指向另一部片，直接拿来用会把进度 / 收藏挂到不相干的视频上
+  const identity = videoStore.listVideoNameKeys(picks.map((row) => row.videoId))
+  const items = new Map(
+    videoStore.listVideosByIds(picks.map((row) => row.videoId)).map((item) => [item.id, item])
+  )
+
+  // 缓存重建后 video_id 会变（或已指向别的片）：按 name_key 找回来，顺手把行里的 id 更新掉
+  const missing = picks.filter((row) => identity.get(row.videoId) !== row.videoKey)
+  if (missing.length > 0) {
+    const found = videoStore.findVideoIdsByNameKeys(missing.map((row) => row.videoKey))
+    const rebinds: { videoKey: string; videoId: number }[] = []
+    for (const row of missing) {
+      const id = found.get(row.videoKey)
+      if (id) rebinds.push({ videoKey: row.videoKey, videoId: id })
+    }
+    if (rebinds.length > 0) {
+      watchStore.rebind(rebinds)
+      for (const item of videoStore.listVideosByIds(rebinds.map((entry) => entry.videoId))) {
+        items.set(item.id, item)
+      }
+      picks = picks.map((row) => {
+        const id = found.get(row.videoKey)
+        return id ? { ...row, videoId: id } : row
+      })
+    }
+  }
+
+  // 回填后的最终校验：name_key 对不上的行不显示，宁可少一条也不挂错片
+  const finalIdentity = videoStore.listVideoNameKeys(picks.map((row) => row.videoId))
+  const result: WatchRecentEntry[] = []
+  for (const row of picks) {
+    if (finalIdentity.get(row.videoId) !== row.videoKey) continue
+    const item = items.get(row.videoId)
+    // 视频被隐藏 / 只剩禁用来源 / 18+ 隐藏时 listVideosByIds 已经把它滤掉了
+    if (!item || item.hidden) continue
+    result.push({
+      videoKey: row.videoKey,
+      videoId: item.id,
+      name: item.name,
+      pic: item.pic,
+      picCandidates: item.picCandidates,
+      note: item.note,
+      sourceId: row.sourceId,
+      lineIndex: row.lineIndex,
+      episodeIndex: row.episodeIndex,
+      episodeName: row.episodeName,
+      position: Math.round(row.position * 10) / 10,
+      duration: Math.round(row.duration * 10) / 10,
+      percent: row.duration > 0 ? Math.round((row.position / row.duration) * 100) : 0,
+      updatedAt: row.updatedAt
+    })
+  }
+  return { ok: true, items: result }
+}
+
+/** 收藏列表的一条：视频失效时仍用 name 快照显示「已失效」占位 */
+interface FavoriteEntry {
+  videoKey: string
+  videoId: number
+  name: string
+  createdAt: string
+  seenEpisodeCount: number
+  seenSourceCount: number
+  hasUpdate: boolean
+  lastUpdateAt: string
+  /** 当前详情里的集数（「更新至 N 集」角标） */
+  episodeCount: number
+  /** 有没看完的观看进度（卡片按钮显示「继续观看」） */
+  hasProgress: boolean
+  /** 缓存里还找得到（按 id 或 name_key） */
+  available: boolean
+  item?: VideoListItem
+}
+
+/** 收藏列表：先按 name_key 反查回填，再读出视频信息；失效的保留占位 */
+function readFavorites(): { ok: boolean; items: FavoriteEntry[] } {
+  const rows = favoriteStore.list()
+  if (rows.length === 0) return { ok: true, items: [] }
+  // 展示端口径：隐藏视频 / 关闭 18+ 时的 18+ 内容、只剩禁用来源的视频都不出现。
+  // 但「视频已经彻底没了」要保留占位（让用户能删掉这条收藏），所以再读一份管理口径做对照。
+  const visible = new Map<number, VideoListItem>()
+  const known = new Map<number, VideoListItem>()
+  /** 每行 id 当前的 name_key：不匹配说明缓存重建后 id 已指向别的片 */
+  let identity = new Map<number, string>()
+  if (videoCacheReady) {
+    identity = videoStore.listVideoNameKeys(rows.map((row) => row.videoId))
+    for (const item of videoStore.listVideosByIds(rows.map((row) => row.videoId))) {
+      visible.set(item.id, item)
+    }
+    for (const item of videoStore.listVideosByIds(
+      rows.map((row) => row.videoId),
+      {
+        includeDisabledSites: true,
+        includeAdult: true
+      }
+    )) {
+      known.set(item.id, item)
+    }
+    const missing = rows.filter((row) => identity.get(row.videoId) !== row.videoKey)
+    if (missing.length > 0) {
+      const found = videoStore.findVideoIdsByNameKeys(missing.map((row) => row.videoKey))
+      const rebinds: { videoKey: string; videoId: number }[] = []
+      for (const row of missing) {
+        const id = found.get(row.videoKey)
+        if (id) rebinds.push({ videoKey: row.videoKey, videoId: id })
+      }
+      if (rebinds.length > 0) {
+        favoriteStore.rebind(rebinds)
+        for (const item of videoStore.listVideosByIds(rebinds.map((entry) => entry.videoId))) {
+          visible.set(item.id, item)
+        }
+        for (const item of videoStore.listVideosByIds(
+          rebinds.map((entry) => entry.videoId),
+          {
+            includeDisabledSites: true,
+            includeAdult: true
+          }
+        )) {
+          known.set(item.id, item)
+        }
+      }
+      identity = videoStore.listVideoNameKeys(rows.map((row) => row.videoId))
+    }
+  }
+  const countsById = videoCacheReady
+    ? new Map(videoStore.listVideoCounts([...known.keys()]).map((count) => [count.id, count]))
+    : new Map<number, { id: number; episodeCount: number; sourceCount: number }>()
+
+  const items: FavoriteEntry[] = []
+  const progressKeys = watchStore.unfinishedKeys()
+  for (const row of rows) {
+    // id 对不上 name_key（缓存重建后 id 被别的片占用 / 已删除）：按「已失效」占位，
+    // 绝不能拿当前 id 对应的另一部片来展示
+    if (identity.get(row.videoId) !== row.videoKey) {
+      items.push({
+        videoKey: row.videoKey,
+        videoId: row.videoId,
+        name: row.name,
+        createdAt: row.createdAt,
+        seenEpisodeCount: row.seenEpisodeCount,
+        seenSourceCount: row.seenSourceCount,
+        hasUpdate: row.hasUpdate,
+        lastUpdateAt: row.lastUpdateAt,
+        episodeCount: 0,
+        hasProgress: progressKeys.has(row.videoKey),
+        available: false
+      })
+      continue
+    }
+    const found = visible.get(row.videoId)
+    if (!found) {
+      // 缓存里还有，但当前展示端看不到（隐藏 / 18+ / 只剩禁用站点）：不展示也不提示已失效
+      if (known.has(row.videoId)) continue
+      items.push({
+        videoKey: row.videoKey,
+        videoId: row.videoId,
+        name: row.name,
+        createdAt: row.createdAt,
+        seenEpisodeCount: row.seenEpisodeCount,
+        seenSourceCount: row.seenSourceCount,
+        hasUpdate: row.hasUpdate,
+        lastUpdateAt: row.lastUpdateAt,
+        episodeCount: 0,
+        hasProgress: progressKeys.has(row.videoKey),
+        available: false
+      })
+      continue
+    }
+    if (found.hidden) continue
+    items.push({
+      videoKey: row.videoKey,
+      videoId: found.id,
+      name: found.name,
+      createdAt: row.createdAt,
+      seenEpisodeCount: row.seenEpisodeCount,
+      seenSourceCount: row.seenSourceCount,
+      hasUpdate: row.hasUpdate,
+      lastUpdateAt: row.lastUpdateAt,
+      episodeCount: countsById.get(found.id)?.episodeCount ?? 0,
+      hasProgress: progressKeys.has(row.videoKey),
+      available: true,
+      item: found
+    })
+  }
+  return { ok: true, items }
+}
+
+/** 追剧更新对账的防抖定时器：详情写入 / 采集完成 / 启动都会触发一次 */
+let favoriteReconcileTimer: ReturnType<typeof setTimeout> | null = null
+let favoriteReconcileNotify = false
+
+function scheduleFavoriteReconcile(notify: boolean): void {
+  favoriteReconcileNotify = favoriteReconcileNotify || notify
+  if (favoriteReconcileTimer) return
+  favoriteReconcileTimer = setTimeout(() => {
+    favoriteReconcileTimer = null
+    const shouldNotify = favoriteReconcileNotify
+    favoriteReconcileNotify = false
+    reconcileFavoriteUpdates(shouldNotify)
+  }, 1500)
+}
+
+/**
+ * 追剧更新检测（A-07）：拿收藏时记下的集数 / 来源数快照和当前值比较，
+ * 变大就置 `has_update` 并记时间；一次采集只发一条聚合通知，不按片刷屏。
+ */
+function reconcileFavoriteUpdates(notify: boolean): {
+  changed: number
+  entries: { videoKey: string; name: string; episodeCount: number }[]
+} {
+  if (!videoCacheReady) return { changed: 0, entries: [] }
+  const favorites = favoriteStore.list()
+  if (favorites.length === 0) return { changed: 0, entries: [] }
+
+  const countsById = new Map(
+    videoStore
+      .listVideoCounts(favorites.map((row) => row.videoId))
+      .map((count) => [count.id, count] as const)
+  )
+  // 同一个理由：id 必须和 name_key 对得上，否则缓存重建后的旧 id 会把别的片的集数当成自己的
+  const identity = videoStore.listVideoNameKeys(favorites.map((row) => row.videoId))
+  const resolvedByKey = new Map<string, number>()
+  const missing = favorites.filter((row) => identity.get(row.videoId) !== row.videoKey)
+  if (missing.length > 0) {
+    const found = videoStore.findVideoIdsByNameKeys(missing.map((row) => row.videoKey))
+    const rebinds: { videoKey: string; videoId: number }[] = []
+    for (const row of missing) {
+      const id = found.get(row.videoKey)
+      if (!id) continue
+      resolvedByKey.set(row.videoKey, id)
+      rebinds.push({ videoKey: row.videoKey, videoId: id })
+    }
+    if (rebinds.length > 0) {
+      favoriteStore.rebind(rebinds)
+      for (const count of videoStore.listVideoCounts(rebinds.map((entry) => entry.videoId))) {
+        countsById.set(count.id, count)
+      }
+    }
+  }
+
+  const now = new Date().toISOString()
+  const entries = favorites.map((row) => {
+    const id =
+      identity.get(row.videoId) === row.videoKey
+        ? row.videoId
+        : (resolvedByKey.get(row.videoKey) ?? 0)
+    const counts = countsById.get(id)
+    return {
+      videoKey: row.videoKey,
+      counts: {
+        episodeCount: counts?.episodeCount ?? 0,
+        sourceCount: counts?.sourceCount ?? 0
+      },
+      at: now
+    }
+  })
+  const result = favoriteStore.applyUpdates(entries)
+  if (notify && result.changed > 0) {
+    const names = result.entries
+      .slice(0, 3)
+      .map((entry) => `《${entry.name}》`)
+      .join('、')
+    notifications.notify({
+      title: '追剧更新',
+      body:
+        result.entries.length > 3
+          ? `${names} 等 ${result.entries.length} 部有新集`
+          : `${names} 有新集了`,
+      route: 'favorites'
+    })
+  }
+  return result
 }
 
 /* ── 首页推荐：只能推荐到视频实际绑定的大类 ── */
@@ -735,9 +1162,9 @@ function createWindow(): void {
     const WM_LBUTTONDBLCLK = 0x0203
     const TITLE_BAR_HEIGHT = 44
     const BRAND_ZONE_WIDTH = 150
-    // 右侧操作区：下载 / 控制台 / 设置三颗 30px 图标按钮 + 分隔线 + 三个 46px 窗口按钮，
-    // 加间距约 253px（改动 TitleBar 的按钮数量时这里要跟着改）
-    const ACTIONS_ZONE_WIDTH = 254
+    // 右侧操作区：收藏 / 下载 / 控制台 / 设置四颗 30px 图标按钮 + 分隔线 + 三个窗口按钮，
+    // 加间距约 286px（改动 TitleBar 的按钮数量时这里要跟着改）
+    const ACTIONS_ZONE_WIDTH = 286
     // 与 TitleBar 中间「推荐 / 搜索 / 找片看」胶囊的实际宽度对齐（main.css 的 .titlebar-nav）：
     // 内边距 3+3、边框 1+1、两侧等宽按钮 82×2、搜索框 200、三处间距 6×2
     const CENTER_NAV_WIDTH = 384
@@ -916,6 +1343,16 @@ handleIpc('settings:setCollectConcurrency', (_event, value: number) => {
   return settings
 })
 
+// 打开视频时自动续播：只改设置，下一次打开视频时生效（不用重启）
+handleIpc('settings:setAutoResume', (_event, value: boolean) =>
+  appSettingsStore.setAutoResume(Boolean(value))
+)
+
+// 系统通知总开关：关掉后下载完成 / 追剧更新 / 采集失败都不再弹
+handleIpc('settings:setNotifications', (_event, value: boolean) =>
+  appSettingsStore.setNotifications(Boolean(value))
+)
+
 handleIpc('settings:setNetwork', async (_event, value: unknown) => {
   const next = normalizeNetworkSettings(value)
   // 自定义模式必须填完整才落盘：不完整的配置会把整台应用的网络切到直连
@@ -946,6 +1383,74 @@ handleIpc('settings:testNetwork', (_event, input?: { settings?: unknown; url?: u
 handleIpc('mcp:get', () => mcpServer.snapshot())
 
 handleIpc('mcp:set', (_event, patch: unknown) => mcpServer.configure(patch))
+
+/* ── IPC：观看进度与收藏 ── */
+
+handleIpc('watch:progress', (_event, input: WatchProgressInput) => saveWatchProgress(input))
+// 播放页关窗最后一下用 ipcRenderer.send（不等返回）：同一通道再注册一份 fire-and-forget
+ipcMain.on('watch:progress', (_event, input: WatchProgressInput) => {
+  saveWatchProgress(input)
+})
+
+handleIpc('watch:recent', (_event, options?: { limit?: number }) =>
+  readWatchRecent(Math.min(Math.max(Number(options?.limit) || 20, 1), 50))
+)
+
+handleIpc('watch:forVideo', (_event, videoId: number) => {
+  if (!videoCacheReady) return { ok: true, items: [] }
+  return { ok: true, items: watchStore.forVideo(Number(videoId)) }
+})
+
+handleIpc('watch:clear', (_event, input?: WatchClearInput) => {
+  const result = watchStore.clear(input ?? {})
+  return { ok: true, ...result }
+})
+
+handleIpc('watch:latest', (_event, videoId: number) => {
+  if (!videoCacheReady) return { ok: false, error: 'CACHE_UNAVAILABLE' }
+  const identity = videoStore.getVideoIdentity(Number(videoId))
+  if (!identity) return { ok: false, error: 'VIDEO_MISSING' }
+  const row = watchStore.latestFor(identity.nameKey)
+  return { ok: true, item: row }
+})
+
+handleIpc('favorites:list', () => {
+  // 先对一次更新角标，列表里的「更新至 N 集」就是最新的
+  reconcileFavoriteUpdates(false)
+  return readFavorites()
+})
+
+handleIpc('favorites:keys', () => {
+  if (!videoCacheReady) return { ok: true, keys: [] }
+  return { ok: true, keys: favoriteStore.keys() }
+})
+
+handleIpc('favorites:toggle', (_event, input: { videoId?: number }) => {
+  if (!videoCacheReady) return { ok: false, favorited: false, error: 'VIDEO_MISSING' }
+  const result = favoriteStore.toggle({ videoId: Number(input?.videoId) })
+  // 卡片心形跟着收藏状态走：推荐页那份 feed 里的 favorited 也要重算
+  if (result.ok) invalidateHomeFeed()
+  return result
+})
+
+handleIpc('favorites:remove', (_event, videoKey: string) => {
+  const result = favoriteStore.remove(String(videoKey))
+  invalidateHomeFeed()
+  return result
+})
+
+handleIpc('favorites:markSeen', (_event, videoId: number) => {
+  if (!videoCacheReady) return { ok: false }
+  const id = Number(videoId)
+  const identity = videoStore.getVideoIdentity(id)
+  if (!identity) return { ok: false }
+  const counts = videoStore.listVideoCounts([id])[0]
+  favoriteStore.markSeen(identity.nameKey, {
+    episodeCount: counts?.episodeCount ?? 0,
+    sourceCount: counts?.sourceCount ?? 0
+  })
+  return { ok: true }
+})
 
 /* ── IPC：下载中心 ── */
 
@@ -1457,13 +1962,21 @@ function enrichVideoItems(
     }
   }
 
+  // 卡片右上角的心形：一次取完全部收藏 key + 本页 name_key，逐条打标（不再逐条查库）
+  const favoriteKeys = new Set(favoriteStore.keys())
+  const nameKeys =
+    favoriteKeys.size > 0
+      ? videoStore.listVideoNameKeys(items.map((item) => item.id))
+      : new Map<number, string>()
+
   return items.map((item) => ({
     ...item,
     localCategoryPaths: localCategoryPathsOf(bindingPaths, sourcesByVideo.get(item.id) ?? []),
     boundCategoryIds: boundTops.get(item.id) ?? [],
     inPoster: posterIds.has(item.id),
     homeSections: sectionsByVideo.get(item.id) ?? [],
-    inSearch: searchRecommendIds.has(item.id)
+    inSearch: searchRecommendIds.has(item.id),
+    favorited: favoriteKeys.has(nameKeys.get(item.id) ?? '')
   }))
 }
 
@@ -2511,6 +3024,8 @@ handleIpc('videos:clear', async () => {
   scheduler.start()
   // 缓存库整体重建，推荐页的卡片全部作废
   invalidateHomeFeed()
+  // 视频 id 全变了：收藏 / 进度都按 name_key 重新接回（这里只把收藏的 video_id 回填）
+  reconcileFavoriteUpdates(false)
   return { ok: true, freedBytes: before.dbBytes + before.detailBytes }
 })
 
@@ -3042,6 +3557,8 @@ handleIpc('backup:restore', async (_event, source: RestoreSource) => {
     // 分类 / 绑定被整体替换，推荐页那份缓存不再可信；禁用站点与 18+ 状态也要重新灌一次
     refreshDisabledSites()
     refreshAdultVisibility()
+    // 收藏被备份整体替换：重新对一次更新角标（不弹通知，恢复本身就是用户操作）
+    if (videoCacheReady) reconcileFavoriteUpdates(false)
   }
   return result
 })
@@ -3091,8 +3608,9 @@ handleIpc('cast:pause', () => castService?.pause() ?? EMPTY_CAST_STATE)
 
 handleIpc('cast:resume', () => castService?.resume() ?? EMPTY_CAST_STATE)
 
-handleIpc('cast:seek', (_event, seconds?: unknown) =>
-  castService?.seek(Number(seconds)) ?? EMPTY_CAST_STATE
+handleIpc(
+  'cast:seek',
+  (_event, seconds?: unknown) => castService?.seek(Number(seconds)) ?? EMPTY_CAST_STATE
 )
 
 handleIpc('cast:state', () => castService?.state() ?? EMPTY_CAST_STATE)
@@ -3161,6 +3679,9 @@ if (!gotTheLock) {
     await categoryStore.init().catch(() => {})
     await bindingStore.init().catch(() => {})
     await scheduleStore.init().catch((error) => console.error('采集计划初始化失败', error))
+    // 观看进度与收藏：业务库里的两张表，和站点 / 分类共用连接
+    await watchStore.init().catch((error) => console.error('观看进度初始化失败', error))
+    await favoriteStore.init().catch((error) => console.error('收藏初始化失败', error))
     await backupStore.init().catch(() => {})
     await homeStore.init().catch((error) => console.error('首页配置初始化失败', error))
     await downloadStore.init().catch((error) => console.error('下载记录初始化失败', error))
@@ -3223,6 +3744,9 @@ if (!gotTheLock) {
     syncTrayWithSettings()
     updater.init()
     if (videoCacheReady) scheduler.start()
+    // 启动对账：收藏的剧在离线期间可能有新集（角标置位，一次聚合通知交给 A-07 / A-08）。
+    // 放在建窗之后：用户正看着应用时不打扰，窗口没有焦点才弹。
+    if (videoCacheReady) reconcileFavoriteUpdates(true)
 
     // MCP 工具复用 IPC handler：启动前确认通道都注册了，缺失只报警不阻塞应用
     const missingMcpChannels = MCP_REQUIRED_CHANNELS.filter(
@@ -3262,12 +3786,21 @@ if (!gotTheLock) {
     castService?.dispose()
     // MCP 服务也必须在数据库关闭前停止
     mcpServer.dispose()
+    // 系统通知：应用退出后不留在通知中心
+    notifications.dispose()
+    // 追剧更新的防抖对账可能还排着：退出前取消，别在关库之后再查一次
+    if (favoriteReconcileTimer) {
+      clearTimeout(favoriteReconcileTimer)
+      favoriteReconcileTimer = null
+    }
     // 应用未就绪时调用 globalShortcut 会抛错，这里加一层保护
     if (app.isReady()) globalShortcut.unregisterAll()
     // 日志是异步批量落库的：关库前把队列里剩下的同步写完
     collectLogs.flush()
     // 关闭数据库连接，触发 WAL checkpoint 并清掉 -wal / -shm 附属文件
     videoStore.close()
+    watchStore.close()
+    favoriteStore.close()
     siteStore.close()
     categoryStore.close()
     bindingStore.close()

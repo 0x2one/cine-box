@@ -827,6 +827,20 @@ function SearchView({
     online && online.sites.length > 0 && online.sites.every((site) => !site.ok)
   )
 
+  /** 连播当前结果（A-09）：最多带 50 部，队列由播放窗维护 */
+  const playResultQueue = (): void => {
+    const queue: PlayerQueueItem[] = items
+      .slice(0, 50)
+      .map((item) => ({ videoId: item.id, title: item.name }))
+    if (queue.length === 0) return
+    void window.api.player.open({
+      videoId: queue[0].videoId,
+      title: queue[0].title,
+      queue,
+      queueIndex: 0
+    })
+  }
+
   return (
     <div className="search-view" ref={rootRef}>
       <h1 className="visually-hidden">搜索</h1>
@@ -869,6 +883,17 @@ function SearchView({
                   '正在搜索…'
                 ) : null}
               </span>
+              {/* 连播当前结果（A-09）：带上队列打开播放窗，播完自动下一部 */}
+              {items.length > 1 && (
+                <button
+                  type="button"
+                  className="search-playall"
+                  title={`连播当前 ${Math.min(items.length, 50)} 条结果`}
+                  onClick={playResultQueue}
+                >
+                  连播结果
+                </button>
+              )}
               <SearchModeGroup mode={mode} disabled={!onlineReady} onChange={changeMode} />
             </div>
           </div>

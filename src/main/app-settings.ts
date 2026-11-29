@@ -103,6 +103,14 @@ export interface AppSettings {
   network: NetworkSettings
   /** MCP HTTP 服务：开关、监听地址 / 端口、访问令牌 */
   mcp: McpSettings
+  /**
+   * 从普通卡片（推荐 / 找片看 / 搜索）打开视频时，如果有观看历史就接着上次的位置播。
+   * 默认关：只有「继续观看」入口和播放页自己的「继续播放」按钮带进度，
+   * 普通卡片一律从头播，避免用户想重看却被跳到中间。
+   */
+  autoResume: boolean
+  /** 系统通知总开关（下载完成 / 追剧更新 / 采集失败），默认开 */
+  notifications: boolean
 }
 
 interface StoreFile {
@@ -121,6 +129,8 @@ interface StoreFile {
   downloadSegmentConcurrency?: number
   network?: Partial<NetworkSettings>
   mcp?: Partial<McpSettings>
+  autoResume?: boolean
+  notifications?: boolean
 }
 
 const DEFAULTS: AppSettings = {
@@ -139,7 +149,9 @@ const DEFAULTS: AppSettings = {
   downloadConcurrency: DEFAULT_DOWNLOAD_CONCURRENCY,
   downloadSegmentConcurrency: DEFAULT_DOWNLOAD_SEGMENT_CONCURRENCY,
   network: { ...DEFAULT_NETWORK_SETTINGS },
-  mcp: { ...DEFAULT_MCP_SETTINGS }
+  mcp: { ...DEFAULT_MCP_SETTINGS },
+  autoResume: false,
+  notifications: true
 }
 
 export interface AppSettingsStore {
@@ -166,6 +178,10 @@ export interface AppSettingsStore {
   setNetwork: (value: unknown) => AppSettings
   /** MCP 服务配置；由 MCP 控制器校验后再调用 */
   setMcp: (value: unknown) => AppSettings
+  /** 打开视频时自动续播（普通卡片入口）；立即生效 */
+  setAutoResume: (value: boolean) => AppSettings
+  /** 系统通知总开关；立即生效 */
+  setNotifications: (value: boolean) => AppSettings
 }
 
 function loginItemOptions(): { path: string; args: string[] } | undefined {
@@ -222,7 +238,9 @@ export function createAppSettingsStore(): AppSettingsStore {
           data?.downloadSegmentConcurrency
         ),
         network: normalizeNetworkSettings(data?.network),
-        mcp: normalizeMcpSettings(data?.mcp)
+        mcp: normalizeMcpSettings(data?.mcp),
+        autoResume: data?.autoResume === true,
+        notifications: typeof data?.notifications === 'boolean' ? data.notifications : true
       }
     } catch {
       settings = {
@@ -250,7 +268,9 @@ export function createAppSettingsStore(): AppSettingsStore {
       downloadConcurrency: settings.downloadConcurrency,
       downloadSegmentConcurrency: settings.downloadSegmentConcurrency,
       network: settings.network,
-      mcp: settings.mcp
+      mcp: settings.mcp,
+      autoResume: settings.autoResume,
+      notifications: settings.notifications
     }
     try {
       mkdirSync(app.getPath('userData'), { recursive: true })
@@ -348,6 +368,16 @@ export function createAppSettingsStore(): AppSettingsStore {
     },
     setMcp: (value: unknown) => {
       settings = { ...settings, mcp: normalizeMcpSettings(value) }
+      persist()
+      return snapshot()
+    },
+    setAutoResume: (value: boolean) => {
+      settings = { ...settings, autoResume: Boolean(value) }
+      persist()
+      return snapshot()
+    },
+    setNotifications: (value: boolean) => {
+      settings = { ...settings, notifications: Boolean(value) }
       persist()
       return snapshot()
     }

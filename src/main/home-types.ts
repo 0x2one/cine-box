@@ -133,6 +133,8 @@ export interface HomeItemView {
   videoIntro: string
   latestTime: string
   vodClass: string
+  /** 已收藏（卡片右上角心形） */
+  favorited: boolean
 }
 
 export interface HomeSectionView {

@@ -69,7 +69,8 @@ function toView(
     videoActors: video?.vodActor ?? '',
     videoIntro: video?.introExcerpt ?? '',
     latestTime: video?.latestTime ?? '',
-    vodClass: video?.vodClass ?? ''
+    vodClass: video?.vodClass ?? '',
+    favorited: video?.favorited === true
   }
 }
 
