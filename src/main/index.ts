@@ -1112,7 +1112,7 @@ function createTray(): void {
   tray = new Tray(
     trayIcon.isEmpty() ? nativeImage.createEmpty() : trayIcon.resize({ width: 16, height: 16 })
   )
-  tray.setToolTip('映盒剧场')
+  tray.setToolTip('映盒影院')
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: '显示主窗口', click: () => showMainWindow() },
@@ -3600,7 +3600,7 @@ handleIpc('backup:export', async (_event, id: string) => {
   const options: Electron.SaveDialogOptions = {
     title: '保存备份文件',
     defaultPath: join(app.getPath('downloads'), record.id),
-    filters: [{ name: '映盒剧场备份', extensions: ['json'] }]
+    filters: [{ name: '映盒影院备份', extensions: ['json'] }]
   }
   const result = mainWindow
     ? await dialog.showSaveDialog(mainWindow, options)
@@ -3614,7 +3614,7 @@ handleIpc('backup:pick', async () => {
     title: '选择备份文件',
     properties: ['openFile'],
     filters: [
-      { name: '映盒剧场备份', extensions: ['json'] },
+      { name: '映盒影院备份', extensions: ['json'] },
       { name: '所有文件', extensions: ['*'] }
     ]
   }
@@ -3703,7 +3703,7 @@ handleIpc('cast:state', () => castService?.state() ?? EMPTY_CAST_STATE)
 /* ── IPC：应用信息 ── */
 
 handleIpc('app:info', () => ({
-  name: '映盒剧场',
+  name: '映盒影院',
   version: app.getVersion(),
   electron: process.versions.electron,
   chrome: process.versions.chrome,

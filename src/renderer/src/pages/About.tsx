@@ -166,7 +166,7 @@ function UpdateSection({ canUpdate }: { canUpdate: boolean | null }): React.JSX.
 
 /** 应用介绍：关于面板与关于页共用同一段文案 */
 const APP_INTRO =
-  '映盒剧场是一款轻量的桌面影音应用，界面固定为简体中文。无边框窗口配自绘操作栏，常驻系统托盘并支持全局快捷键唤起，可切换浅色 / 深色主题与主题色，内置应用内更新。影音内容界面仍在建设中。'
+  '映盒影院是一款轻量的桌面影音应用，界面固定为简体中文。无边框窗口配自绘操作栏，常驻系统托盘并支持全局快捷键唤起，可切换浅色 / 深色主题与主题色，内置应用内更新。影音内容界面仍在建设中。'
 
 /** 关于面板：设置页的「关于」分区与独立关于页共用 */
 export function AboutPanel(): React.JSX.Element {
@@ -187,7 +187,7 @@ export function AboutPanel(): React.JSX.Element {
       <div className="about-head">
         <img className="about-logo" src={logoUrl} alt="" />
         <div>
-          <div className="about-name">映盒剧场</div>
+          <div className="about-name">映盒影院</div>
           <div className="about-version">版本 v{info?.version ?? '—'}</div>
         </div>
       </div>

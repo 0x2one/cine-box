@@ -235,7 +235,7 @@ interface AppSettings {
   allowAdult: boolean
   /** 全局快捷键，空字符串表示未启用 */
   showShortcut: string
-  /** 默认首页：启动映盒剧场时打开的页面 */
+  /** 默认首页：启动映盒影院时打开的页面 */
   startView: AppStartView
   /** 启动时主窗口的大小 */
   windowSize: AppWindowSize

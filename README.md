@@ -1,4 +1,4 @@
-# 映盒剧场（cine-box）
+# 映盒影院（cine-box）
 
 一款用 Electron 构建的桌面影音应用。界面**仅提供简体中文**，无多语言切换。
 
@@ -127,7 +127,7 @@ $env:ELECTRON_BUILDER_BINARIES_MIRROR='https://npmmirror.com/mirrors/electron-bu
 
 发版（完整清单见 [`.agents/skills/cine-box-release/SKILL.md`](.agents/skills/cine-box-release/SKILL.md)）：
 
-1. 在 [`CHANGELOG.md`](CHANGELOG.md) 顶部新增 `## 映盒剧场 vX.Y.Z` 小节；
+1. 在 [`CHANGELOG.md`](CHANGELOG.md) 顶部新增 `## 映盒影院 vX.Y.Z` 小节；
 2. 把 `package.json` 的 `version` 改成同一版本；
 3. 提交后打标签：`git tag -a vX.Y.Z -m "vX.Y.Z" && git push origin vX.Y.Z`；
 4. CI 的 guard job 校验「标签 = `package.json` 版本」且 CHANGELOG 小节存在，四平台全绿后生成草稿 Release；

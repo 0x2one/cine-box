@@ -31,7 +31,7 @@ const RATE_LIMIT = 600
 const RATE_WINDOW_MS = 60_000
 const SERVER_NAME = 'cine-box'
 
-const INSTRUCTIONS = `本服务控制本机「映盒剧场」：站点、分类与绑定、采集、推荐、共享、备份、日志、网络、下载和下载中心。
+const INSTRUCTIONS = `本服务控制本机「映盒影院」：站点、分类与绑定、采集、推荐、共享、备份、日志、网络、下载和下载中心。
 
 使用提示：
 - 所有 id 都是 32 位十六进制字符串（视频 id 是数字）。先用对应的 list / get 工具取 id。

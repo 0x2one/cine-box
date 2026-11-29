@@ -44,8 +44,8 @@ nsis:
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: always
   createStartMenuShortcut: true
-  shortcutName: 映盒剧场
-  uninstallDisplayName: 映盒剧场
+  shortcutName: 映盒影院
+  uninstallDisplayName: 映盒影院
   installerIcon: build/icon.ico
   uninstallerIcon: build/icon.ico
   artifactName: ${name}-${version}-win-${arch}.${ext}
@@ -70,7 +70,7 @@ mac:
     - NSMicrophoneUsageDescription: Application requests access to the device's microphone.
     - NSDocumentsFolderUsageDescription: Application requests access to the user's Documents folder.
     - NSDownloadsFolderUsageDescription: Application requests access to the user's Downloads folder.
-    - NSLocalNetworkUsageDescription: 映盒剧场需要访问局域网，以便发现电视并投屏。
+    - NSLocalNetworkUsageDescription: 映盒影院需要访问局域网，以便发现电视并投屏。
 
 dmg:
   artifactName: ${name}-${version}-mac-${arch}.${ext}
@@ -85,8 +85,8 @@ linux:
   artifactName: ${name}-${version}-linux-${arch}.${ext}
   desktop:
     entry:
-      Name: 映盒剧场
-      Comment: 映盒剧场
+      Name: 映盒影院
+      Comment: 映盒影院
 
 npmRebuild: false
 

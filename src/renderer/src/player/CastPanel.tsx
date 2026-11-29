@@ -162,7 +162,7 @@ export function CastStage({ state, onPause, onResume, onStop }: CastStageProps):
         </span>
         <p className="cast-stage-title">正在投屏到 {state.deviceName ?? '电视'}</p>
         <p className="cast-stage-sub">
-          {[state.title, state.episodeName].filter(Boolean).join(' · ') || '映盒剧场'}
+          {[state.title, state.episodeName].filter(Boolean).join(' · ') || '映盒影院'}
         </p>
         <p className="cast-stage-state">{statusText(state)}</p>
         {state.duration > 0 && (

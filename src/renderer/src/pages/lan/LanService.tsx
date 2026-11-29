@@ -323,7 +323,7 @@ function LanServicePanel({ title, desc }: { title: string; desc: string }): Reac
         </div>
         <p className="lan-note">
           手机打不开时：先确认两台设备连的是同一个
-          Wi-Fi，再在系统防火墙里允许「映盒剧场」访问专用网络。
+          Wi-Fi，再在系统防火墙里允许「映盒影院」访问专用网络。
         </p>
       </div>
 

@@ -109,7 +109,7 @@ export function createPipWindowManager(options: {
       hasShadow: true,
       autoHideMenuBar: true,
       icon: options.icon,
-      title: '映盒剧场 · 画中画',
+      title: '映盒影院 · 画中画',
       backgroundColor: PIP_BG,
       webPreferences: {
         preload: options.preload,

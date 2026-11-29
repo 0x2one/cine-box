@@ -145,7 +145,7 @@ export function createPlayerWindowManager(options: {
       autoHideMenuBar: true,
       // 任务栏 / 窗口图标：Windows、Linux 生效
       icon: options.icon,
-      title: '映盒剧场 · 播放',
+      title: '映盒影院 · 播放',
       // 首帧之前就是播放页的深色底，不会先闪一下主窗口的配色
       backgroundColor: PLAYER_BG,
       webPreferences: {

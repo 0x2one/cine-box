@@ -41,8 +41,9 @@ jobs:
         shell: bash
         run: |
           version="${GITHUB_REF_NAME#v}"
-          if ! grep -qF "## 映盒剧场 v${version}" CHANGELOG.md; then
-            echo "::error::CHANGELOG.md 缺少「## 映盒剧场 v${version}」小节"
+          # 过渡期同时接受新旧两个名字：1.2.0 及以前的 CHANGELOG 小节仍叫「映盒剧场」
+          if ! grep -qE "^## (映盒影院|映盒剧场) v${version}" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md 缺少「## 映盒影院 v${version}」小节"
             exit 1
           fi
 
@@ -181,7 +182,7 @@ jobs:
         run: |
           version="${GITHUB_REF_NAME#v}"
           awk -v ver="$version" '
-            index($0, "## 映盒剧场 v" ver) == 1 { capture = 1; next }
+            index($0, "## 映盒影院 v" ver) == 1 || index($0, "## 映盒剧场 v" ver) == 1 { capture = 1; next }
             capture && /^## / { exit }
             capture && /^---[[:space:]]*$/ { exit }
             capture { print }
@@ -199,5 +200,5 @@ jobs:
       - name: Fill draft release
         run: |
           gh release edit "$GITHUB_REF_NAME" \
-            --title "映盒剧场 ${GITHUB_REF_NAME}" \
+            --title "映盒影院 ${GITHUB_REF_NAME}" \
             --notes-file release-notes.md

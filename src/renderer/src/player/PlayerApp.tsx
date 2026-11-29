@@ -647,7 +647,7 @@ function PlayerSession({
 
   // 任务详情 / 窗口标题跟着片名和集数走
   useEffect(() => {
-    document.title = episodeName ? `${title} · ${episodeName} — 映盒剧场` : `${title} — 映盒剧场`
+    document.title = episodeName ? `${title} · ${episodeName} — 映盒影院` : `${title} — 映盒影院`
   }, [title, episodeName])
 
   // 自动连播：先在本线路里往下走；本线路播完还有播放队列就切下一部（A-09）
@@ -1388,7 +1388,7 @@ function LocalSession({
   })
 
   useEffect(() => {
-    document.title = episode ? `${title} · ${episode} — 映盒剧场` : `${title} — 映盒剧场`
+    document.title = episode ? `${title} · ${episode} — 映盒影院` : `${title} — 映盒影院`
   }, [title, episode])
 
   const cast = useCastSession({

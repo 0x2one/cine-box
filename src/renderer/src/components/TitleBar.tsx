@@ -107,7 +107,7 @@ function TitleBar({ view, onNavigate }: TitleBarProps): React.JSX.Element {
         title="返回推荐页"
       >
         <img className="titlebar-logo" src={logoUrl} alt="" draggable={false} />
-        <span className="titlebar-name">映盒剧场</span>
+        <span className="titlebar-name">映盒影院</span>
       </button>
 
       {/* 拖拽区：双击最大化由主进程的窗口消息处理（拖拽区不会派发 DOM 双击事件） */}

@@ -1,9 +1,9 @@
 ---
 name: cine-box-release
-description: Ships a cine-box (映盒剧场) GitHub Release — update CHANGELOG, bump version, push an annotated tag, wait for the four-platform draft build, then publish the draft. Use when the user asks to 发版, 发布, create a version like v1.0.1, 打 tag, or fix GitHub Release notes.
+description: Ships a cine-box (映盒影院) GitHub Release — update CHANGELOG, bump version, push an annotated tag, wait for the four-platform draft build, then publish the draft. Use when the user asks to 发版, 发布, create a version like v1.0.1, 打 tag, or fix GitHub Release notes.
 ---
 
-# cine-box（映盒剧场）发版
+# cine-box（映盒影院）发版
 
 CI 只上传**草稿**（`electron-builder --publish always`，GitHub 的 `publish.releaseType` 保持默认 `draft`）。
 `electron-updater` 只读已发布的 Release，所以正式发布必须在四平台全绿后手动执行
@@ -16,7 +16,7 @@ CI 只上传**草稿**（`electron-builder --publish always`，GitHub 的 `publi
 复制并勾选：
 
 ```
-- [ ] CHANGELOG 顶部新增 ## 映盒剧场 vX.Y.Z
+- [ ] CHANGELOG 顶部新增 ## 映盒影院 vX.Y.Z
 - [ ] package.json version 与标签一致（如 1.0.1 / v1.0.1）
 - [ ] 提交并 push origin master
 - [ ] annotated tag 推到 origin（触发 Release 工作流）
@@ -28,7 +28,7 @@ CI 只上传**草稿**（`electron-builder --publish always`，GitHub 的 `publi
 
 **1. CHANGELOG** — [`CHANGELOG.md`](CHANGELOG.md)
 
-- 没有 `## Unreleased`。在 `# Changelog` 导语之后、上一版本之前插入 `## 映盒剧场 vX.Y.Z`，
+- 没有 `## Unreleased`。在 `# Changelog` 导语之后、上一版本之前插入 `## 映盒影院 vX.Y.Z`，
   与上一版本之间保留 `---` 分隔；紧跟一行 `> 发布时间：YYYY-MM-DD`。
 - 内容取上次 tag 以来的**用户可见**改动，不要写 skills / AGENTS / 内部文档类改动。
 - 结构：一句话摘要，然后 `### ✨ 新功能` / `### 🐛 修复`，按需再加 `### ⚙️ 构建与发布`。
@@ -59,7 +59,7 @@ gh release edit vX.Y.Z --draft=false -R 0x2one/cine-box
 若 CI 的 notes job 失败，用本地 notes 文件补一次（PowerShell 下 `--notes` 中文易乱码）：
 
 ```bash
-gh release edit vX.Y.Z --draft=false --title "映盒剧场 vX.Y.Z" --notes-file <notes.md> -R 0x2one/cine-box
+gh release edit vX.Y.Z --draft=false --title "映盒影院 vX.Y.Z" --notes-file <notes.md> -R 0x2one/cine-box
 ```
 
 发完删掉临时文件，核对 `isDraft=false` 且产物齐全。

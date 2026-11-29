@@ -84,7 +84,7 @@ const SECTION_META: Record<SettingsSection, { title: string; desc: string }> = {
   content: { title: '内容', desc: '18+ 内容是否在展示端出现' },
   network: { title: '网络', desc: '代理与网络连接' },
   mcp: { title: 'MCP', desc: '外部 AI 客户端接入本机服务' },
-  shortcut: { title: '快捷键', desc: '在任何应用中唤起映盒剧场' },
+  shortcut: { title: '快捷键', desc: '在任何应用中唤起映盒影院' },
   download: { title: '下载', desc: '保存位置与同时下载任务数' },
   storage: { title: '存储', desc: '本地缓存占用与清理' },
   about: { title: '关于', desc: '应用介绍与软件更新' }
@@ -210,7 +210,7 @@ function StartViewRow(): React.JSX.Element {
   }
 
   return (
-    <SettingRow title="默认首页" description="启动映盒剧场时直接打开的页面，下次启动生效">
+    <SettingRow title="默认首页" description="启动映盒影院时直接打开的页面，下次启动生效">
       <Segmented
         value={value}
         disabled={loading}
@@ -355,7 +355,7 @@ function PreferencesPanel(): React.JSX.Element {
             })}
           </div>
         </SettingRow>
-        <SettingRow title="界面语言" description="映盒剧场仅提供简体中文界面">
+        <SettingRow title="界面语言" description="映盒影院仅提供简体中文界面">
           <span className="settings-static">简体中文</span>
         </SettingRow>
       </SettingsCard>
@@ -367,7 +367,7 @@ function PreferencesPanel(): React.JSX.Element {
       </SettingsCard>
 
       <SettingsCard>
-        <ToggleRow field="openAtLogin" title="开机自启" description="登录系统后自动启动映盒剧场" />
+        <ToggleRow field="openAtLogin" title="开机自启" description="登录系统后自动启动映盒影院" />
         <ToggleRow
           field="closeToTray"
           title="关闭时最小化到托盘"
@@ -1451,7 +1451,7 @@ function StoragePanel(): React.JSX.Element {
       </SettingRow>
       {lockedDirs > 0 && summary && summary.size > 1024 * 1024 && (
         <div className="settings-note">
-          有部分缓存文件正被应用占用，重启映盒剧场后再清理一次即可释放。
+          有部分缓存文件正被应用占用，重启映盒影院后再清理一次即可释放。
         </div>
       )}
     </SettingsCard>

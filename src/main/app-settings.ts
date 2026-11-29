@@ -60,14 +60,14 @@ export function clampDownloadSegmentConcurrency(value: unknown): number {
 }
 
 /**
- * 默认下载目录：系统「下载」下的「映盒剧场」子目录，不和用户自己的文件混在一起。
+ * 默认下载目录：系统「下载」下的「映盒影院」子目录，不和用户自己的文件混在一起。
  * app.getPath('downloads') 在个别 Linux 环境会抛错，退回家目录下的 Downloads。
  */
 export function defaultDownloadPath(): string {
   try {
-    return join(app.getPath('downloads'), '映盒剧场')
+    return join(app.getPath('downloads'), '映盒影院')
   } catch {
-    return join(app.getPath('home'), 'Downloads', '映盒剧场')
+    return join(app.getPath('home'), 'Downloads', '映盒影院')
   }
 }
 
@@ -85,7 +85,7 @@ export interface AppSettings {
   allowAdult: boolean
   /** 全局快捷键，空字符串表示未启用 */
   showShortcut: string
-  /** 启动映盒剧场时直接打开的页面 */
+  /** 启动映盒影院时直接打开的页面 */
   startView: AppStartView
   /** 启动时主窗口的大小：适中 / 大屏 / 超大 */
   windowSize: AppWindowSize

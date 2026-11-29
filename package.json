@@ -1,7 +1,7 @@
 {
   "name": "cine-box",
   "version": "1.2.0",
-  "description": "映盒剧场",
+  "description": "映盒影院",
   "main": "./out/main/index.js",
   "license": "MIT",
   "author": "zero2one",

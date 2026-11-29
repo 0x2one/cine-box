@@ -29,8 +29,8 @@ const BACKUP_ERRORS: Record<string, string> = {
   EMPTY: '当前没有可备份的数据',
   WRITE_FAILED: '写入备份失败，请检查磁盘空间或权限',
   NOT_FOUND: '备份记录不存在，可能已被删除',
-  INVALID: '该文件不是有效的映盒剧场备份',
-  UNSUPPORTED: '备份文件来自更高版本，请先更新映盒剧场',
+  INVALID: '该文件不是有效的映盒影院备份',
+  UNSUPPORTED: '备份文件来自更高版本，请先更新映盒影院',
   READ_FAILED: '读取备份失败，请确认文件没有损坏'
 }
 

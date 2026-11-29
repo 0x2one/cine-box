@@ -13,7 +13,7 @@
   var BROWSE_LOAD_AHEAD = 600
   /** 滚过这么多像素浮出「回到顶部」 */
   var BACK_TOP_AT = 600
-  var APP_TITLE = '映盒剧场'
+  var APP_TITLE = '映盒影院'
   var HLS_SCRIPT = '/assets/hls.min.js'
 
   var MODE_HINTS = {
@@ -413,7 +413,7 @@
     return (
       '<header class="topbar"><div class="topbar-left">' +
       back +
-      '<a class="brand" href="#/" aria-label="映盒剧场首页"><span class="brand-mark" aria-hidden="true">映</span><span class="brand-text"><strong>映盒剧场</strong><span class="brand-sub">局域网影院</span></span></a>' +
+      '<a class="brand" href="#/" aria-label="映盒影院首页"><span class="brand-mark" aria-hidden="true">映</span><span class="brand-text"><strong>映盒影院</strong><span class="brand-sub">局域网影院</span></span></a>' +
       '</div>' +
       nav +
       '<span class="lan-pill"><i aria-hidden="true"></i>LAN</span></header>'
@@ -671,7 +671,7 @@
       '<section class="home-hero">' +
       '<p class="eyebrow">同一局域网 · 扫码即看</p>' +
       '<h1>今晚，看点什么？</h1>' +
-      '<p class="hero-desc">搜索映盒剧场里的片库，或者直接向采集站点发起在线检索。选中的视频会直接在浏览器里播放。</p>' +
+      '<p class="hero-desc">搜索映盒影院里的片库，或者直接向采集站点发起在线检索。选中的视频会直接在浏览器里播放。</p>' +
       searchPanelHtml('', mode) +
       historyHtml() +
       '</section>' +
@@ -685,7 +685,7 @@
       posterSkeletons(6) +
       '</div>' +
       '</section>' +
-      '<footer class="page-foot"><span><strong>映盒剧场</strong> · 局域网影院</span><span>内容来自本片库 · 请在同一局域网内使用</span></footer>' +
+      '<footer class="page-foot"><span><strong>映盒影院</strong> · 局域网影院</span><span>内容来自本片库 · 请在同一局域网内使用</span></footer>' +
       '</main>'
     bindSearch({ mode: mode })
     bindHistory()
@@ -705,7 +705,7 @@
             stateBoxHtml({
               icon: 'film',
               title: '片库还是空的',
-              desc: '先在映盒剧场控制台采集一些视频，再回到这里刷新。',
+              desc: '先在映盒影院控制台采集一些视频，再回到这里刷新。',
               action: { id: 'reload-home', label: '重新加载' }
             })
           )
@@ -882,7 +882,7 @@
         showState({
           icon: 'film',
           title: '这个分类的内容全部是 18+',
-          desc: '映盒剧场设置里关闭了 18+ 内容，所以这里不显示；在桌面端的「设置 › 内容」里打开「显示 18+ 内容」后就会出现在这里。',
+          desc: '映盒影院设置里关闭了 18+ 内容，所以这里不显示；在桌面端的「设置 › 内容」里打开「显示 18+ 内容」后就会出现在这里。',
           actionId: 'browse-all',
           actionLabel: '看看全部视频',
           onAction: function () {
@@ -895,7 +895,7 @@
         showState({
           icon: 'film',
           title: '这个分类下还没有视频',
-          desc: '换一个类型看看，或者去映盒剧场控制台采集一些视频。',
+          desc: '换一个类型看看，或者去映盒影院控制台采集一些视频。',
           actionId: 'browse-all',
           actionLabel: '看看全部视频',
           onAction: function () {
@@ -907,7 +907,7 @@
       showState({
         icon: 'film',
         title: '片库里还没有视频',
-        desc: '先在映盒剧场控制台采集一些视频，再回到这里刷新。',
+        desc: '先在映盒影院控制台采集一些视频，再回到这里刷新。',
         actionId: 'browse-reload',
         actionLabel: '重新加载',
         onAction: function () {
@@ -1174,7 +1174,7 @@
           showState({
             icon: 'film',
             title: '还没有可展示的视频分类',
-            desc: '去映盒剧场控制台的「分类」建好分类并绑定在线分类后，这里就会出现。',
+            desc: '去映盒影院控制台的「分类」建好分类并绑定在线分类后，这里就会出现。',
             actionId: 'browse-reload',
             actionLabel: '重新加载',
             onAction: function () {
@@ -1253,7 +1253,7 @@
       '<div class="result-list" id="result-list">' +
       rowSkeletons(5) +
       '</div><div id="load-more-wrap"></div>' +
-      '<footer class="page-foot"><span><strong>映盒剧场</strong> · 局域网影院</span><span>内容来自本片库 · 请在同一局域网内使用</span></footer>' +
+      '<footer class="page-foot"><span><strong>映盒影院</strong> · 局域网影院</span><span>内容来自本片库 · 请在同一局域网内使用</span></footer>' +
       '</main>'
     bindBack()
     bindSearch({
