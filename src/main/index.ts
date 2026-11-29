@@ -1500,6 +1500,14 @@ handleIpc('favorites:keys', () => {
   return { ok: true, keys: favoriteStore.keys() }
 })
 
+/** 播放窗标题栏的心形：渲染层只有 videoId，按 name_key 查一次在不在收藏里 */
+handleIpc('favorites:get', (_event, videoId: number) => {
+  if (!videoCacheReady) return { ok: false, favorited: false }
+  const identity = videoStore.getVideoIdentity(Number(videoId))
+  if (!identity) return { ok: false, favorited: false }
+  return { ok: true, favorited: favoriteStore.has(identity.nameKey) }
+})
+
 handleIpc('favorites:toggle', (_event, input: { videoId?: number }) => {
   if (!videoCacheReady) return { ok: false, favorited: false, error: 'VIDEO_MISSING' }
   const result = favoriteStore.toggle({ videoId: Number(input?.videoId) })

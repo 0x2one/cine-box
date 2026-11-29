@@ -48,6 +48,8 @@ export interface FavoriteStore {
   close: () => void
   list: () => FavoriteRow[]
   keys: () => string[]
+  /** 这部片在不在收藏里（播放窗标题栏的心形要按 video_key 反查） */
+  has: (videoKey: string) => boolean
   toggle: (input: FavoriteToggleInput) => FavoriteToggleResult
   /** 取消收藏（缓存不可用 / 视频已删时按 video_key 删） */
   remove: (videoKey: string) => { ok: boolean; removed: number }
@@ -142,6 +144,16 @@ export function createFavoriteStore(
         .filter((key) => key !== '')
     } catch {
       return []
+    }
+  }
+
+  function has(videoKey: string): boolean {
+    const key = text(videoKey)
+    if (!key) return false
+    try {
+      return Boolean(database().prepare('SELECT 1 FROM favorites WHERE video_key = ?').get(key))
+    } catch {
+      return false
     }
   }
 
@@ -331,6 +343,7 @@ export function createFavoriteStore(
     },
     list,
     keys,
+    has,
     toggle,
     remove,
     markSeen,

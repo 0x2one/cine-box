@@ -84,6 +84,9 @@ const api = {
     list: (): Promise<FavoriteListResult> => ipcRenderer.invoke('favorites:list'),
     /** 一次取全部收藏 key：列表页给卡片打标 */
     keys: (): Promise<{ ok: boolean; keys: string[] }> => ipcRenderer.invoke('favorites:keys'),
+    /** 有没有收藏这部片：播放窗标题栏的心形要按 videoId 读初始状态 */
+    get: (videoId: number): Promise<FavoriteGetResult> =>
+      ipcRenderer.invoke('favorites:get', videoId),
     toggle: (input: { videoId: number }): Promise<FavoriteToggleResult> =>
       ipcRenderer.invoke('favorites:toggle', input),
     /** 按 name_key 取消收藏（缓存里已经找不到的占位条目用） */

@@ -2034,6 +2034,12 @@ interface FavoriteListResult {
   items: FavoriteEntry[]
 }
 
+/** 单部片的收藏状态（播放窗标题栏） */
+interface FavoriteGetResult {
+  ok: boolean
+  favorited: boolean
+}
+
 interface FavoriteToggleResult {
   ok: boolean
   favorited: boolean
@@ -2044,6 +2050,8 @@ interface FavoriteToggleResult {
 interface FavoritesApi {
   list: () => Promise<FavoriteListResult>
   keys: () => Promise<{ ok: boolean; keys: string[] }>
+  /** 播放窗标题栏用：查这部片在不在收藏里 */
+  get: (videoId: number) => Promise<FavoriteGetResult>
   toggle: (input: { videoId: number }) => Promise<FavoriteToggleResult>
   remove: (videoKey: string) => Promise<{ ok: boolean; removed: number }>
   markSeen: (videoId: number) => Promise<{ ok: boolean }>

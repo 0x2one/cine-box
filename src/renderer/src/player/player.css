@@ -296,11 +296,12 @@ button {
 }
 
 /*
- * 标题栏的「强制刷新」：维护动作，做成 30×30 纯图标按钮（与主窗口标题栏的 下载 / 控制台 /
- * 设置 同一套规格：14px 图标、--text-muted、悬停才铺一层底色），不跟片名 / 集数抢重心；
- * 刷新中禁用并让图标自己转，这时改成强调色——它是标题栏里唯一有动静的东西。
+ * 标题栏里的动作按钮：收藏（内容）与「强制刷新」（维护）共用一套 30×30 纯图标规格
+ * （与主窗口标题栏的 下载 / 控制台 / 设置 同一套：14px 图标、--text-muted、悬停才铺一层底色），
+ * 不跟片名 / 集数抢重心；刷新中禁用并让图标自己转，这时改成强调色——它是标题栏里唯一有动静的东西。
  */
-.player-refresh-btn {
+.player-refresh-btn,
+.player-fav-btn {
   display: inline-flex;
   width: 30px;
   height: 30px;
@@ -318,18 +319,35 @@ button {
 }
 
 /* 悬停 / 按下的底色跟隔壁窗口按钮完全一致（同一行里两簇动作不该有两种反馈） */
-.player-refresh-btn:hover:not(:disabled) {
+.player-refresh-btn:hover:not(:disabled),
+.player-fav-btn:hover:not(:disabled) {
   background: color-mix(in srgb, var(--text) 7%, transparent);
   color: var(--text);
 }
 
-.player-refresh-btn:active:not(:disabled) {
+.player-refresh-btn:active:not(:disabled),
+.player-fav-btn:active:not(:disabled) {
   background: color-mix(in srgb, var(--text) 14%, transparent);
 }
 
 /* 刷新中：图标自己转圈，颜色留在强调色上当进度指示 */
 .player-refresh-btn:disabled {
   color: var(--accent);
+  cursor: default;
+}
+
+/* 收藏中：心形用和收藏页同一颗粉红，悬停时再亮一档 */
+.player-fav-btn.is-on {
+  color: #ff5f7a;
+}
+
+.player-fav-btn.is-on:hover:not(:disabled) {
+  color: #ff8aa0;
+}
+
+/* 正在写入收藏 / 取消收藏：按钮短暂禁用，图标压暗一点 */
+.player-fav-btn:disabled {
+  opacity: 0.55;
   cursor: default;
 }
 

@@ -1167,6 +1167,7 @@ function PlayerSession({
         title={title}
         episode={episodeName}
         countLabel={countLabel}
+        videoId={videoId}
         onRefresh={() => void refreshDetails()}
         refreshing={refreshing}
       />
