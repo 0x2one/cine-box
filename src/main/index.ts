@@ -12,7 +12,7 @@ import {
   globalShortcut,
   screen
 } from 'electron'
-import { existsSync, mkdirSync, unlinkSync } from 'fs'
+import { existsSync, mkdirSync, statSync, unlinkSync, writeFileSync } from 'fs'
 import { isAbsolute, join } from 'path'
 import { pathToFileURL } from 'url'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
@@ -20,9 +20,24 @@ import icon from '../../resources/icon.png?asset'
 import { createAppSettingsStore, DEFAULT_SHOW_SHORTCUT } from './app-settings'
 import { createCacheManager } from './app-cache'
 import { createBackupStore, type RestoreSource } from './backup-store'
+import { openDatabase } from './database'
 import { createBindingStore, type BindingTarget } from './binding-store'
 import { createFavoriteStore } from './favorite-store'
+import { createAppLogger } from './app-logger'
+import {
+  checkpointDatabase,
+  databaseFileSizes,
+  optimizeDatabase,
+  vacuumDatabase
+} from './db-maintenance'
+import { buildDiagnosticsEntries, estimateEntriesBytes, type DiagnosticsInfo } from './diagnostics'
+import { createZip } from './zip'
 import { createNotificationService } from './notifications'
+import {
+  ensureScreenshotDirectory,
+  saveScreenshot,
+  type ScreenshotSaveInput
+} from './screenshot'
 import {
   createWatchStore,
   WATCH_MAX_ROWS,
@@ -46,6 +61,7 @@ import { createDownloadEngine } from './download-engine'
 import { createDownloadHlsServer } from './download-hls-server'
 import { createDownloadStore } from './download-store'
 import type { DownloadRecord, DownloadStatus } from './download-store'
+import { createDownloadTaskbar } from './download-taskbar'
 import { createMp4Export } from './mp4-export'
 import { readDownloadUsage } from './download-usage'
 import { buildHomeFeed, buildSearchSection } from './home-feed'
@@ -63,7 +79,11 @@ import type {
   LanCategoriesPayload,
   LanCategory,
   LanDetailPayload,
+  LanFavoritesPayload,
   LanLatestPayload,
+  LanProgressPayload,
+  LanRecentItem,
+  LanRecentPayload,
   LanSearchPayload,
   LanVideoCard
 } from './lan/lan-types'
@@ -139,6 +159,48 @@ let tray: Tray | null = null
 let isQuitting = false
 /** 当前已注册的全局快捷键 */
 let registeredShortcut: string | null = null
+
+/* ── 应用日志（E-07）：先建 logger，再挂进程级兜底，越早越好 ── */
+
+const logDirectory = join(app.getPath('userData'), 'Data', 'Logs')
+const logger = createAppLogger(logDirectory)
+const startedAt = new Date().toISOString()
+
+// 未捕获异常 / 未处理的 Promise 拒绝：先落盘，再让应用按原来的方式继续跑。
+// 不在这里 app.exit()：用户只是看到某个功能坏了，直接把窗口关掉更让人抓狂；日志里会留完整堆栈。
+process.on('uncaughtException', (error) => {
+  logger.error('process', '未捕获异常', error)
+  logger.flush()
+})
+process.on('unhandledRejection', (reason) => {
+  logger.error('process', '未处理的 Promise 拒绝', reason)
+  logger.flush()
+})
+// 渲染进程 / GPU 之类的子进程被系统杀掉时，主进程这边只会收到事件，记下来才能对上「卡死」的时间点
+app.on('render-process-gone', (_event, contents, details) => {
+  logger.error('renderer', '渲染进程退出', {
+    reason: details.reason,
+    exitCode: details.exitCode,
+    url: (() => {
+      try {
+        return contents.getURL()
+      } catch {
+        return ''
+      }
+    })()
+  })
+})
+app.on('child-process-gone', (_event, details) => {
+  logger.error('process', '子进程退出', { type: details.type, reason: details.reason, exitCode: details.exitCode })
+})
+app.on('web-contents-created', (_event, contents) => {
+  contents.on('preload-error', (_event, path, error) => {
+    logger.error('renderer', 'preload 脚本出错', { path, message: error.message })
+  })
+  contents.on('unresponsive', () => {
+    logger.warn('renderer', '页面无响应', { url: contents.getURL() })
+  })
+})
 
 const appSettingsStore = createAppSettingsStore()
 // 网络代理：把「设置 › 网络」的配置套到默认会话上，启动时也要先套用再建窗口
@@ -234,7 +296,10 @@ const homeStore = createHomeStore(join(app.getPath('userData'), 'Data', 'Home'))
 const downloadStore = createDownloadStore({
   directory: () => appSettingsStore.get().downloadPath,
   // 结构变化（增 / 删）才重拉列表；进度走轻量的 downloads:progress，避免整页重排
-  onChange: () => broadcastRenderer('downloads:changed'),
+  onChange: () => {
+    broadcastRenderer('downloads:changed')
+    downloadTaskbar.refresh()
+  },
   onProgress: (record) => {
     broadcastRenderer('downloads:progress', record)
     // 同一条记录在下载阶段会推很多次，只在「变成 done」那一刻通知一次
@@ -247,15 +312,25 @@ const downloadStore = createDownloadStore({
         route: 'downloads'
       })
     }
+    // 主窗口最小化后只剩任务栏：把总体进度写进窗口进度条（F-02）
+    downloadTaskbar.refresh()
   }
 })
 /** 下载记录上一次的状态：判断「刚变成 done」用 */
 const downloadStatuses = new Map<string, DownloadStatus>()
+/** 任务栏进度：主窗口最小化后也能看到缓存总进度（F-02） */
+const downloadTaskbar = createDownloadTaskbar({
+  window: () => mainWindow,
+  // 只读聚合，不 stat 文件：进度事件一秒好几次
+  records: () => downloadStore.listRaw()
+})
 // 离线缓存队列：并发读「设置 › 下载」，进度事件也广播给已打开的播放窗
 const downloadEngine = createDownloadEngine({
   store: downloadStore,
   getConcurrency: () => appSettingsStore.get().downloadConcurrency,
-  getSegmentConcurrency: () => appSettingsStore.get().downloadSegmentConcurrency
+  getSegmentConcurrency: () => appSettingsStore.get().downloadSegmentConcurrency,
+  // 设置里存的是 KB/s，令牌桶按字节算
+  getSpeedLimit: () => appSettingsStore.get().downloadSpeedLimit * 1024
 })
 // 缓存包导出 MP4：手动触发、串行执行，产物放在下载目录下的「导出」
 const mp4Export = createMp4Export({ store: downloadStore })
@@ -1196,6 +1271,9 @@ function createWindow(): void {
   }
   mainWindow = new BrowserWindow(winOptions)
 
+  // 新窗口不继承上一条任务栏进度：窗口重建（macOS 激活 / 托盘恢复）时把在跑的下载补回去
+  downloadTaskbar.refresh()
+
   mainWindow.on('ready-to-show', () => {
     mainWindow?.show()
   })
@@ -1693,6 +1771,11 @@ handleIpc('downloads:setSegmentConcurrency', (_event, value: number) => {
   return appSettingsStore.setDownloadSegmentConcurrency(value)
 })
 
+handleIpc('downloads:setSpeedLimit', (_event, value: number) => {
+  // 全局限速（KB/s，0 = 不限）：令牌桶每次发令牌都读一次，改完立刻生效，不打断在下载的任务
+  return appSettingsStore.setDownloadSpeedLimit(value)
+})
+
 handleIpc('downloads:remove', async (_event, input: { ids?: string[]; deleteFiles?: boolean }) => {
   const ids = Array.isArray(input?.ids) ? input.ids.map(String) : []
   // 先让导出 / 在跑的任务停下来、把文件句柄放掉，再删记录和文件
@@ -1712,6 +1795,25 @@ handleIpc('downloads:clearFinished', async (_event, input?: { deleteFiles?: bool
     .map((record) => record.id)
   await mp4Export.cancel(finishedIds)
   return downloadStore.clearFinished({ deleteFiles: Boolean(input?.deleteFiles) })
+})
+
+/**
+ * 播放页截图（C-04）：渲染层把 `canvas.toDataURL('image/png')` 丢过来，
+ * 这里落到 `<下载目录>/截图/片名-集名-时间.png`，返回真实路径给播放页做提示。
+ */
+handleIpc('player:saveScreenshot', async (_event, input?: ScreenshotSaveInput) => {
+  return saveScreenshot(appSettingsStore.get().downloadPath, input ?? {})
+})
+
+/** 打开截图目录（没有就先建出来）：截图保存提示上的「打开文件夹」 */
+handleIpc('player:openScreenshotFolder', async () => {
+  try {
+    const directory = await ensureScreenshotDirectory(appSettingsStore.get().downloadPath)
+    const error = await shell.openPath(directory)
+    return { ok: error === '' }
+  } catch {
+    return { ok: false }
+  }
 })
 
 handleIpc('downloads:openFolder', async (_event, id?: string) => {
@@ -2164,6 +2266,42 @@ handleIpc('videos:capacity:scan', async (_event, options?: { fixMissing?: boolea
   if (!videoCacheReady) return { ...cacheUnavailable(), drift: null }
   const drift = await detailCache.scan(Boolean(options?.fixMissing))
   return { ...(await videoStore.capacity(siteNameMap())), drift }
+})
+
+/**
+ * 容量页的「整理数据库」：`wal_checkpoint(TRUNCATE)` + `VACUUM` 交给 worker 线程跑，
+ * 主进程不卡；采集正在跑的时候 VACUUM 会撞 SQLITE_BUSY，这时候返回 BUSY 让界面提示稍后再试。
+ */
+handleIpc('videos:capacity:vacuum', async () => {
+  if (!videoCacheReady) {
+    return {
+      ok: false,
+      error: 'FAILED' as const,
+      beforeBytes: 0,
+      afterBytes: 0,
+      freedBytes: 0,
+      elapsedMs: 0,
+      freeBytes: 0
+    }
+  }
+  const result = await vacuumDatabase(videoCacheFile)
+  if (result.ok) {
+    // worker 那边刚收尾时主连接的 WAL 可能还压着（启动 / 采集的写入），
+    // 先让主连接把 WAL 合并回去再量体积，否则「整理后」反而显得更大
+    checkpointDatabase(videoStore.connection())
+    const after = databaseFileSizes(videoCacheFile).total
+    result.afterBytes = after
+    result.freedBytes = Math.max(0, result.beforeBytes - after)
+  }
+  logger.info('db', '整理缓存库', {
+    ok: result.ok,
+    error: result.error ?? '',
+    beforeBytes: result.beforeBytes,
+    afterBytes: result.afterBytes,
+    freedBytes: result.freedBytes,
+    elapsedMs: result.elapsedMs
+  })
+  return result
 })
 
 /**
@@ -2929,6 +3067,66 @@ function lanCacheItems(videoId?: number): LanCacheItem[] {
   return items.filter((item) => !adult.has(item.videoId))
 }
 
+/* ── 局域网影院的续播 / 收藏（D-03）：和桌面端共用 watch-store 与收藏表 ── */
+
+/** 某部片的续播位置：最近一条没看完的进度（没有就 null） */
+function lanProgress(videoId: number): LanProgressPayload {
+  // 桌面端设置：关掉「打开视频时自动续播」时，网页端只有从「继续观看」入口进来才续播
+  const autoResume = appSettingsStore.get().autoResume
+  if (!videoCacheReady) return { ok: true, progress: null, autoResume }
+  const row = watchStore
+    .forVideo(videoId)
+    .filter((item) => !item.finished)
+    .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))[0]
+  if (!row) return { ok: true, progress: null, autoResume }
+  return {
+    ok: true,
+    autoResume,
+    progress: {
+      sourceId: row.sourceId,
+      lineIndex: row.lineIndex,
+      episodeIndex: row.episodeIndex,
+      episodeName: row.episodeName,
+      position: row.position,
+      duration: row.duration,
+      updatedAt: row.updatedAt
+    }
+  }
+}
+
+/** 首页「继续观看」：最近开播、还没看完的几部；视频被删 / 隐藏 / 18+ 的静默跳过 */
+function lanRecent(limit: number): LanRecentPayload {
+  if (!videoCacheReady) return { ok: true, items: [] }
+  const rows = watchStore.recent(limit)
+  if (rows.length === 0) return { ok: true, items: [] }
+  const cards = new Map(
+    videoStore.listVideosByIds(rows.map((row) => row.videoId)).map((item) => [item.id, item])
+  )
+  const items: LanRecentItem[] = []
+  for (const row of rows) {
+    const item = cards.get(row.videoId)
+    if (!item) continue
+    items.push({
+      video: toLanCard(item),
+      position: row.position,
+      duration: row.duration,
+      episodeName: row.episodeName,
+      updatedAt: row.updatedAt
+    })
+  }
+  return { ok: true, items }
+}
+
+/** 收藏列表：展示端口径（已删除 / 隐藏 / 18+ 的收藏不出现） */
+function lanFavorites(): LanFavoritesPayload {
+  if (!videoCacheReady) return { ok: true, items: [] }
+  const rows = favoriteStore.list()
+  if (rows.length === 0) return { ok: true, items: [] }
+  const ids = rows.map((row) => row.videoId).filter((id) => id > 0)
+  if (ids.length === 0) return { ok: true, items: [] }
+  return { ok: true, items: videoStore.listVideosByIds(ids).map(toLanCard) }
+}
+
 const lanService = createLanService({
   dataDir: join(app.getPath('userData'), 'Data'),
   fetch: (url, init) => net.fetch(url, init),
@@ -2955,6 +3153,18 @@ const lanService = createLanService({
         }
       }
       return lanCache.resolveFile(recordId, relativePath)
+    },
+    // 续播 / 收藏（D-03）：网页端写的和桌面端看到的是同一份数据
+    progress: (videoId) => lanProgress(videoId),
+    saveProgress: (input) => {
+      const result = saveWatchProgress({ ...input, token: undefined })
+      return { ok: result.ok, error: result.error }
+    },
+    recent: (limit) => lanRecent(limit),
+    favorites: () => lanFavorites(),
+    toggleFavorite: (videoId) => {
+      const result = favoriteStore.toggle({ videoId })
+      return { ok: result.ok, favorited: result.favorited, error: result.error }
     },
     onChange: (state) => sendToRenderer('lan:changed', state)
   }
@@ -3659,6 +3869,15 @@ handleIpc('lan:start', (_event, input?: { host?: unknown; port?: unknown }) => {
 
 handleIpc('lan:stop', () => lanService.stop())
 
+/** 访问保护（D-01）：开关 PIN / 设新 PIN / 重置 */
+handleIpc('lan:setAuth', (_event, input?: { enabled?: unknown; pin?: unknown; clearPin?: unknown }) => {
+  return lanService.setAuth({
+    enabled: input?.enabled === true,
+    pin: typeof input?.pin === 'string' ? input.pin : undefined,
+    clearPin: input?.clearPin === true
+  })
+})
+
 handleIpc('lan:open', async () => {
   const state = lanService.state()
   if (!state.running || state.urls.length === 0) return false
@@ -3699,6 +3918,155 @@ handleIpc(
 )
 
 handleIpc('cast:state', () => castService?.state() ?? EMPTY_CAST_STATE)
+
+/* ── IPC：日志与诊断（E-07） ── */
+
+/** 渲染层报上来的错误：一分钟最多收 20 条，避免错误循环把日志刷爆 */
+let rendererErrorBudget = 20
+let rendererErrorWindow = Date.now()
+
+handleIpc('log:error', (_event, input?: { message?: unknown; stack?: unknown; source?: unknown }) => {
+  const now = Date.now()
+  if (now - rendererErrorWindow > 60_000) {
+    rendererErrorWindow = now
+    rendererErrorBudget = 20
+  }
+  if (rendererErrorBudget <= 0) return { ok: false, error: 'RATE_LIMITED' }
+  rendererErrorBudget -= 1
+  logger.error(
+    'renderer',
+    typeof input?.message === 'string' && input.message ? input.message.slice(0, 500) : '渲染层错误',
+    {
+      source: typeof input?.source === 'string' ? input.source.slice(0, 200) : '',
+      stack: typeof input?.stack === 'string' ? input.stack.slice(0, 4000) : ''
+    }
+  )
+  return { ok: true }
+})
+
+/** 汇总给诊断包用的运行信息：只读、不做重活（不扫详情目录） */
+function collectDiagnostics(): DiagnosticsInfo {
+  const settings = appSettingsStore.get()
+  const lan = lanService.state()
+  const memory = process.memoryUsage()
+  const dataDirectory = join(app.getPath('userData'), 'Data')
+  const databaseFiles: Record<string, number> = {}
+  for (const name of [
+    'cine-box.db',
+    'cine-box.db-wal',
+    'cine-box.db-shm',
+    'video-cache.db',
+    'video-cache.db-wal',
+    'video-cache.db-shm'
+  ]) {
+    try {
+      databaseFiles[name] = statSync(join(dataDirectory, name)).size
+    } catch {
+      databaseFiles[name] = 0
+    }
+  }
+  const downloads = downloadStore.list()
+  const windows: { kind: string; width: number; height: number }[] = []
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    const [width, height] = mainWindow.getSize()
+    windows.push({ kind: 'main', width, height })
+  }
+  return {
+    name: '映盒影院',
+    version: app.getVersion(),
+    electron: process.versions.electron,
+    chrome: process.versions.chrome,
+    node: process.versions.node,
+    v8: process.versions.v8,
+    platform: process.platform,
+    arch: process.arch,
+    packaged: app.isPackaged,
+    locale: app.getLocale(),
+    startedAt,
+    updatedAt: new Date().toISOString(),
+    uptimeSeconds: Math.round(process.uptime()),
+    memory: { rss: memory.rss, heapUsed: memory.heapUsed, heapTotal: memory.heapTotal },
+    paths: {
+      userData: app.getPath('userData'),
+      downloadPath: settings.downloadPath,
+      logs: logger.paths().directory,
+      crashDumps: app.getPath('crashDumps')
+    },
+    windows,
+    services: {
+      lan: { running: lan.running, host: lan.host, port: lan.port, authEnabled: lan.authEnabled },
+      mcp: {
+        enabled: settings.mcp.enabled,
+        host: settings.mcp.host,
+        port: settings.mcp.port,
+        hasToken: Boolean(settings.mcp.token)
+      },
+      network: {
+        mode: settings.network.mode,
+        type: settings.network.type,
+        host: settings.network.host,
+        port: settings.network.port,
+        authEnabled: settings.network.authEnabled
+      },
+      updater: { canUpdate: updater.canUpdate(), state: updater.getStatus().state }
+    },
+    settings,
+    stats: {
+      videos: videoCacheReady
+        ? videoStore.stats()
+        : { videoCount: 0, sourceCount: 0, lastCollectedAt: '' },
+      sites: siteStore.list().length,
+      categories: categoryStore.list().length,
+      schedules: scheduleStore.list().length,
+      favorites: favoriteStore.list().length,
+      watchRows: watchStore.count(),
+      downloads: {
+        total: downloads.length,
+        done: downloads.filter((item) => item.status === 'done').length,
+        failed: downloads.filter((item) => item.status === 'failed').length,
+        bytes: downloads.reduce((total, item) => total + (item.totalBytes || 0), 0)
+      },
+      databaseFiles
+    }
+  }
+}
+
+handleIpc('diagnostics:export', async () => {
+  const stamp = new Date()
+    .toISOString()
+    .replace(/[-:]/g, '')
+    .replace(/\..+$/, '')
+    .replace('T', '-')
+  const options: Electron.SaveDialogOptions = {
+    title: '保存诊断信息',
+    defaultPath: join(app.getPath('downloads'), `映盒影院-诊断-${stamp}.zip`),
+    filters: [{ name: '诊断信息', extensions: ['zip'] }]
+  }
+  const result = mainWindow
+    ? await dialog.showSaveDialog(mainWindow, options)
+    : await dialog.showSaveDialog(options)
+  if (result.canceled || !result.filePath) return { ok: false, canceled: true }
+  try {
+    const entries = buildDiagnosticsEntries(collectDiagnostics(), logger)
+    writeFileSync(result.filePath, createZip(entries))
+    const bytes = estimateEntriesBytes(entries)
+    logger.info('diagnostics', '导出诊断信息', { path: result.filePath, bytes })
+    return { ok: true, path: result.filePath, bytes }
+  } catch (error) {
+    logger.error('diagnostics', '导出诊断信息失败', error)
+    return { ok: false, error: 'WRITE_FAILED' }
+  }
+})
+
+handleIpc('diagnostics:openLogs', async () => {
+  try {
+    mkdirSync(logger.paths().directory, { recursive: true })
+    const error = await shell.openPath(logger.paths().directory)
+    return { ok: error === '' }
+  } catch {
+    return { ok: false }
+  }
+})
 
 /* ── IPC：应用信息 ── */
 
@@ -3747,6 +4115,15 @@ if (!gotTheLock) {
 
   app.whenReady().then(async () => {
     electronApp.setAppUserModelId('com.0x2one.cinebox')
+
+    // 启动就写一行：版本 / 平台 / 是否打包，出问题时能对上时间和版本（E-07）
+    logger.info('app', '启动', {
+      version: app.getVersion(),
+      packaged: app.isPackaged,
+      platform: `${process.platform}/${process.arch}`,
+      electron: process.versions.electron
+    })
+    logger.flush()
 
     if (process.platform === 'darwin' && app.dock) {
       app.dock.setIcon(icon)
@@ -3853,11 +4230,16 @@ if (!gotTheLock) {
 
   app.on('before-quit', () => {
     isQuitting = true
+    // 退出也留一行：日志里能看出「上次是正常退出还是直接没了」
+    logger.info('app', '退出', { uptimeSeconds: Math.round(process.uptime()) })
+    logger.flush()
     destroyTray()
     scheduler.stop()
     collector.shutdown()
     // 缓存任务直接中止；中断的记录由下次启动的 downloadEngine.init() 统一收尾
     downloadEngine.shutdown()
+    // 任务栏上的进度条跟着清掉，别在退出过程中还挂着一条绿色进度
+    downloadTaskbar.dispose()
     // MP4 导出也直接中止，.part 由下次启动的 init() 清掉
     mp4Export.shutdown()
     downloadStore.flush()
@@ -3882,6 +4264,11 @@ if (!gotTheLock) {
     if (app.isReady()) globalShortcut.unregisterAll()
     // 日志是异步批量落库的：关库前把队列里剩下的同步写完
     collectLogs.flush()
+    // 关库前让 SQLite 自己整理一次查询计划缓存（E-09）；代价很小，换来下次启动的查询不走老计划
+    if (videoCacheReady) optimizeDatabase(videoStore.connection())
+    optimizeDatabase(openDatabase(databaseFile))
+    checkpointDatabase(videoStore.connection())
+    checkpointDatabase(openDatabase(databaseFile))
     // 关闭数据库连接，触发 WAL checkpoint 并清掉 -wal / -shm 附属文件
     videoStore.close()
     watchStore.close()

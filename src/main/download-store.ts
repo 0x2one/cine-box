@@ -177,6 +177,11 @@ export interface DownloadStore {
   init: () => Promise<void>
   /** 按创建时间倒序，附带文件是否存在与真实大小 */
   list: () => DownloadRecordView[]
+  /**
+   * 原始记录（不 stat 文件）：任务栏进度这类只读聚合用。
+   * 直接给内部数组，调用方不要改；进度事件一秒好几次，逐条 view() 会白白 stat 几千个文件。
+   */
+  listRaw: () => readonly DownloadRecord[]
   find: (id: string) => DownloadRecord | null
   /** 按绝对路径查记录：自定义协议只放行这里登记过的文件 */
   findByPath: (file: string) => DownloadRecord | null
@@ -512,6 +517,7 @@ export function createDownloadStore(options: {
       persist()
     },
     list: () => sortRecords().map(view),
+    listRaw: () => records,
     find: (id) => records.find((record) => record.id === id) ?? null,
     findByPath: (target) => {
       const wanted = resolve(target)

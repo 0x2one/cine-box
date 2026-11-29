@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ReloadOutlined, SyncOutlined, VideoCameraOutlined } from '@ant-design/icons'
+import { createPortal } from 'react-dom'
+import { CloseOutlined, ReloadOutlined, SyncOutlined, VideoCameraOutlined } from '@ant-design/icons'
 import { applyPlayerAppearance, findAccent, findTheme } from '../theme/appearance'
 import { formatBytes } from '../utils/format'
 import { CastPanel, CastStage } from './CastPanel'
@@ -23,6 +24,7 @@ import {
   type PlayerLine
 } from './player-data'
 import { useArtPlayer } from './useArtPlayer'
+import { useScreenshot, type ScreenshotNotice } from './useScreenshot'
 import { useWatchProgress, watchKey } from './useWatchProgress'
 
 const AUTO_NEXT_KEY = 'player-auto-next'
@@ -32,6 +34,59 @@ const PANEL_TAB_KEY = 'player-panel-tab'
 const LEGACY_LAYOUT_KEY = 'player-layout'
 
 type Phase = 'loading' | 'ready' | 'error'
+
+/**
+ * 播放器方法的子集：投屏 / 画中画 / 截图要用的那几个。
+ * hook 先建立、播放器实例建好之后才填进来，所以单独抽一个类型，两个会话共用。
+ */
+interface PlaybackOps {
+  pause: () => void
+  resume: () => void
+  /** 画中画开始：暂停本地播放并停掉分片加载 */
+  suspend: () => void
+  /** 画中画结束：恢复加载并按位置续播 */
+  restore: (seconds: number) => void
+  seekTo: (seconds: number) => void
+  /** 当前播放位置（秒）；播放器还没建好时是 0 */
+  position: () => number
+  /** 截图（C-04）：当前帧的 PNG data URL，拿不到画面返回 null */
+  capture: () => string | null
+}
+
+/**
+ * 截图提示（C-04）：portal 进播放器元素里面 —— 全屏时只有播放器本身可见，
+ * `.player-stage` 里的其它 chip（缓存 / 续播）都会被挡掉，而截图恰恰常在全屏时用。
+ * 8 秒后自己消失，也可以手动关掉；「打开文件夹」直接开下载目录下的「截图」。
+ */
+function ScreenshotChip({
+  notice,
+  host,
+  onOpenFolder,
+  onDismiss
+}: {
+  notice: ScreenshotNotice
+  host: HTMLElement
+  onOpenFolder: () => void
+  onDismiss: () => void
+}): React.JSX.Element {
+  return createPortal(
+    <div className="player-shot-chip" role="status">
+      <span className="player-shot-text">截图已保存 · {notice.name}</span>
+      <button type="button" onClick={onOpenFolder}>
+        打开文件夹
+      </button>
+      <button
+        type="button"
+        className="player-shot-close"
+        onClick={onDismiss}
+        aria-label="关闭截图提示"
+      >
+        <CloseOutlined />
+      </button>
+    </div>,
+    host
+  )
+}
 
 /** 播放页上一条缓存记录（由 downloads:cachedEpisodes 拿到的精简形状） */
 interface CachedEpisodeEntry {
@@ -271,22 +326,14 @@ function PlayerSession({
   /** 控制条里的「画中画」：openPip 要读播放器的 position()，只能等实例建好后定义，这里转一手 */
   const openPipRef = useRef<() => void>(() => {})
   /** 投屏开始时暂停 / 结束回位用的播放器方法：hook 先建立，播放器创建后再填进来 */
-  const playbackRef = useRef<{
-    pause: () => void
-    resume: () => void
-    /** 画中画开始：暂停 + 停掉分片加载 */
-    suspend: () => void
-    /** 画中画结束：恢复加载并按位置续播 */
-    restore: (seconds: number) => void
-    seekTo: (seconds: number) => void
-    position: () => number
-  }>({
+  const playbackRef = useRef<PlaybackOps>({
     pause: () => {},
     resume: () => {},
     suspend: () => {},
     restore: () => {},
     seekTo: () => {},
-    position: () => 0
+    position: () => 0,
+    capture: () => null
   })
 
   /**
@@ -521,6 +568,16 @@ function PlayerSession({
 
   const episodeKey = line && episode ? cacheKey(line.sourceId, line.index, episode.index) : ''
   const currentCache = episodeKey ? cacheEntries.get(episodeKey) : undefined
+
+  /**
+   * 截图（C-04）：控制条那颗相机按钮 → 主进程写进「下载目录 / 截图」，
+   * 成功后弹一条带「打开文件夹」的提示；拿不到画面时走播放器自己的 notice。
+   */
+  const screenshot = useScreenshot({
+    capture: () => playbackRef.current.capture(),
+    describe: () => ({ title, episode: episodeName }),
+    onError: (message) => noticeRef.current(message)
+  })
 
   /**
    * 续播位置只在「真正要播的就是进度里那一集」时生效：
@@ -761,7 +818,9 @@ function PlayerSession({
     suspend,
     restore,
     controls,
-    hudHost
+    hudHost,
+    playerHost,
+    capture
   } = useArtPlayer({
     containerRef: stageRef,
     // 重试 / 重新加载时旧剧集还在，先别把播放器拆掉，等新数据到了再切
@@ -773,6 +832,7 @@ function PlayerSession({
     onEpisodes,
     onCache: () => cacheCurrentRef.current(),
     onCast: cast.toggle,
+    onScreenshot: screenshot.take,
     // 走 ref 转一次：openPip 依赖播放器自己的 position()，只能在实例建好之后定义
     onPip: () => openPipRef.current(),
     // 续播（A-03）：创建实例时按 payload.startTime seek 一次；<5 秒或离结尾不足 10 秒不跳
@@ -903,9 +963,10 @@ function PlayerSession({
       suspend,
       restore,
       seekTo,
-      position: () => position()?.currentTime ?? 0
+      position: () => position()?.currentTime ?? 0,
+      capture
     }
-  }, [pause, resume, suspend, restore, seekTo, position])
+  }, [pause, resume, suspend, restore, seekTo, position, capture])
 
   /**
    * 强制刷新：绕过详情缓存，重新向这个视频的所有来源站点要一次详情，
@@ -1168,6 +1229,16 @@ function PlayerSession({
             </div>
           )}
 
+          {/* 截图提示（C-04）：portal 进播放器元素，全屏时也看得见 */}
+          {screenshot.notice && playerHost && (
+            <ScreenshotChip
+              notice={screenshot.notice}
+              host={playerHost}
+              onOpenFolder={screenshot.openFolder}
+              onDismiss={screenshot.dismiss}
+            />
+          )}
+
           {phase === 'loading' && (
             <div className="player-state">
               <span className="player-spinner" aria-hidden="true" />
@@ -1332,27 +1403,28 @@ function LocalSession({
   const title = payload.title?.trim() || payload.fileName?.trim() || '本机视频'
   const episode = payload.episodeName?.trim() ?? ''
   const hls = payload.hls === true
-  const playbackRef = useRef<{
-    pause: () => void
-    resume: () => void
-    /** 画中画开始：暂停 + 停掉分片加载 */
-    suspend: () => void
-    /** 画中画结束：恢复加载并按位置续播 */
-    restore: (seconds: number) => void
-    seekTo: (seconds: number) => void
-    position: () => number
-  }>({
+  const playbackRef = useRef<PlaybackOps>({
     pause: () => {},
     resume: () => {},
     suspend: () => {},
     restore: () => {},
     seekTo: () => {},
-    position: () => 0
+    position: () => 0,
+    capture: () => null
   })
+  /** 播放器自己的 notice：截图失败时用它提示（要等实例建好才有，先转一手） */
+  const noticeRef = useRef<(text: string) => void>(() => {})
 
   useEffect(() => {
     document.title = episode ? `${title} · ${episode} — 映盒影院` : `${title} — 映盒影院`
   }, [title, episode])
+
+  /** 截图（C-04）：本机文件 / 缓存包同样能截，文件名用载荷里的片名 + 集名 */
+  const screenshot = useScreenshot({
+    capture: () => playbackRef.current.capture(),
+    describe: () => ({ title, episode }),
+    onError: (message) => noticeRef.current(message)
+  })
 
   const cast = useCastSession({
     currentKey: String(payload.token),
@@ -1373,7 +1445,19 @@ function LocalSession({
     notice: () => {}
   })
 
-  const { retry, pause, resume, seekTo, suspend, restore, position, hudHost } = useArtPlayer({
+  const {
+    retry,
+    notice,
+    pause,
+    resume,
+    seekTo,
+    suspend,
+    restore,
+    position,
+    hudHost,
+    playerHost,
+    capture
+  } = useArtPlayer({
     containerRef: stageRef,
     url: payload.fileUrl,
     type: hls ? 'm3u8' : 'auto',
@@ -1381,8 +1465,13 @@ function LocalSession({
     showEpisodes: false,
     onError: (message) => setPlayError(message),
     onCast: payload.downloadId ? cast.toggle : undefined,
+    onScreenshot: screenshot.take,
     onPip: () => openPipRef.current()
   })
+
+  useEffect(() => {
+    noticeRef.current = notice
+  }, [notice])
 
   useEffect(() => {
     playbackRef.current = {
@@ -1391,9 +1480,10 @@ function LocalSession({
       suspend,
       restore,
       seekTo,
-      position: () => position()?.currentTime ?? 0
+      position: () => position()?.currentTime ?? 0,
+      capture
     }
-  }, [pause, resume, suspend, restore, seekTo, position])
+  }, [pause, resume, suspend, restore, seekTo, position, capture])
 
   /** 画中画：本机文件同样自己开窗（原生画中画顶部只有页面来源） */
   const openPip = useCallback((): void => {
@@ -1456,6 +1546,16 @@ function LocalSession({
           <div className="player-stage-art" ref={stageRef} />
 
           {!cast.state.active && <PlayerHud host={hudHost} title={title} episode={episode} />}
+
+          {/* 截图提示（C-04）：portal 进播放器元素，全屏时也看得见 */}
+          {screenshot.notice && playerHost && (
+            <ScreenshotChip
+              notice={screenshot.notice}
+              host={playerHost}
+              onOpenFolder={screenshot.openFolder}
+              onDismiss={screenshot.dismiss}
+            />
+          )}
 
           {playError && (
             <div className="player-state is-overlay">

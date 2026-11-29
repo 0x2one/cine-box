@@ -486,6 +486,8 @@ function RecordRow({
 function Downloads({ onBack }: { onBack: () => void }): React.JSX.Element {
   const { message, modal } = App.useApp()
   const [records, setRecords] = useState<DownloadRecordView[]>([])
+  /** 当前限速（KB/s，0 = 不限）：只用于页头提示，设置页负责改 */
+  const [speedLimit, setSpeedLimit] = useState(0)
   const [loading, setLoading] = useState(true)
   const [filter, setFilter] = useState<DownloadFilter>('all')
   const [refreshing, setRefreshing] = useState(false)
@@ -603,6 +605,25 @@ function Downloads({ onBack }: { onBack: () => void }): React.JSX.Element {
       setRefreshing(false)
     }
   }
+
+  /** 页头「当前总速度 · 限速」：限速只在进页面时读一次，改了回设置页看 */
+  useEffect(() => {
+    let alive = true
+    void window.api.settings
+      .get()
+      .then((settings) => {
+        if (alive) setSpeedLimit(settings.downloadSpeedLimit)
+      })
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [])
+
+  const totalSpeed = useMemo(
+    () => records.reduce((sum, record) => sum + (record.speed || 0), 0),
+    [records]
+  )
 
   const openDirectory = async (id?: string): Promise<void> => {
     const result = await window.api.downloads.openFolder(id)
@@ -921,6 +942,11 @@ function Downloads({ onBack }: { onBack: () => void }): React.JSX.Element {
           </Tooltip>
         </div>
       </div>
+
+      <p className="downloads-speed">
+        <span>当前总速度 {totalSpeed > 0 ? `${formatBytes(totalSpeed)}/s` : '—'}</span>
+        <span>{speedLimit > 0 ? `限速 ${formatBytes(speedLimit * 1024)}/s` : '未限速'}</span>
+      </p>
 
       <div className="downloads-body">
         <section className="settings-card downloads-records">

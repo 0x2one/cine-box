@@ -3,6 +3,7 @@ import { join } from 'path'
 import { randomUUID } from 'crypto'
 import { net } from 'electron'
 import { downloadHlsPackage, HlsDownloadError, type HlsFetch } from './hls-download'
+import { createRateLimiter } from './rate-limit'
 import type { DownloadInput, DownloadRecord, DownloadStore } from './download-store'
 
 /**
@@ -121,11 +122,16 @@ export function createDownloadEngine(options: {
   getConcurrency: () => number
   /** 单集内部的分片并发；每个缓存任务开始时读一次 */
   getSegmentConcurrency: () => number
+  /** 全局限速（字节 / 秒，0 = 不限）；每次发令牌时读，调小立刻生效 */
+  getSpeedLimit: () => number
 }): DownloadEngine {
-  const { store, getConcurrency, getSegmentConcurrency } = options
+  const { store, getConcurrency, getSegmentConcurrency, getSpeedLimit } = options
   const queue: string[] = []
   const active = new Map<string, ActiveTask>()
   let shuttingDown = false
+
+  // 所有任务共用一个令牌桶：限的是「整机下载总带宽」，不是单个任务
+  const limiter = createRateLimiter(getSpeedLimit)
 
   const fetchImpl: HlsFetch = (url, init) => net.fetch(url, init)
 
@@ -147,6 +153,8 @@ export function createDownloadEngine(options: {
         signal: task.controller.signal,
         fetchImpl,
         concurrency: getSegmentConcurrency(),
+        // 限速为 0 时 limiter 直接放行，不额外 await
+        throttle: (bytes, signal) => limiter.take(bytes, signal),
         onProgress: (progress) => {
           const now = Date.now()
           if (now - lastReport < reportInterval) return

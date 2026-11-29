@@ -30,6 +30,10 @@ export interface LanServiceState {
   error?: string
   /** ISO 8601；服务没启动时为空串 */
   startedAt: string
+  /** 是否要求输 PIN 才能访问（D-01） */
+  authEnabled: boolean
+  /** 已经设过 PIN：关掉开关时 PIN 仍然留着，可以直接再打开 */
+  hasPin: boolean
 }
 
 export type LanStartError =
@@ -44,6 +48,30 @@ export interface LanStartResult {
   ok: boolean
   error?: LanStartError
   state: LanServiceState
+}
+
+/** 控制台的「访问保护」：开关鉴权 / 设新 PIN / 清掉 PIN */
+export interface LanSetAuthInput {
+  enabled?: boolean
+  /** 新 PIN（4–6 位数字）；不传就是只改开关 */
+  pin?: string
+  /** 清空 PIN 并关掉鉴权（忘记 PIN 时的重置入口） */
+  clearPin?: boolean
+}
+
+export type LanSetAuthError = 'INVALID_PIN' | 'PIN_REQUIRED'
+
+export interface LanSetAuthResult {
+  ok: boolean
+  error?: LanSetAuthError
+  state: LanServiceState
+}
+
+/** 网页端启动时先问一句「要不要登录、我登了没有」 */
+export interface LanAuthPayload {
+  ok: boolean
+  authEnabled: boolean
+  authenticated: boolean
 }
 
 export interface LanVideoCard {
@@ -185,6 +213,8 @@ export interface LanCacheItem {
   title: string
   episodeName: string
   sourceName: string
+  /** 采集来源 id：网页端上报进度时要用它，桌面端才能按同一条线路续播 */
+  sourceId: number
   lineIndex: number
   episodeIndex: number
   /** 缓存包总字节数 */
@@ -208,6 +238,71 @@ export interface LanCacheFile {
   size: number
 }
 
+/* ── 续播 / 收藏（D-03）：网页端和桌面端共用同一份进度表与收藏表 ── */
+
+/** 一条续播位置：网页播放页打开视频时用它跳集 + seek */
+export interface LanProgressEntry {
+  sourceId: number
+  lineIndex: number
+  episodeIndex: number
+  episodeName: string
+  position: number
+  duration: number
+  updatedAt: string
+}
+
+export interface LanProgressPayload {
+  ok: boolean
+  error?: string
+  /** 最近一条没看完的进度；没有就是 null */
+  progress: LanProgressEntry | null
+  /** 桌面端「打开视频时自动续播」：关着时网页端只有「继续观看」入口才续播 */
+  autoResume: boolean
+}
+
+/** 网页播放页上报的进度：主进程按 videoId 反查 name_key 后写进 watch-store */
+export interface LanProgressInput {
+  videoId: number
+  sourceId: number
+  lineIndex: number
+  episodeIndex: number
+  episodeName?: string
+  position: number
+  duration: number
+  /** 播到结尾：桌面端「继续观看」里不再出现 */
+  finished?: boolean
+  /** 用户点了「从头播放」 */
+  reset?: boolean
+}
+
+export interface LanRecentItem {
+  /** 直接复用海报卡的字段，网页端不用再查一次 */
+  video: LanVideoCard
+  position: number
+  duration: number
+  episodeName: string
+  updatedAt: string
+}
+
+export interface LanRecentPayload {
+  ok: boolean
+  error?: string
+  items: LanRecentItem[]
+}
+
+export interface LanFavoritesPayload {
+  ok: boolean
+  error?: string
+  /** 展示端口径：已删除 / 隐藏 / 18+ 的收藏直接不出现 */
+  items: LanVideoCard[]
+}
+
+export interface LanFavoriteResult {
+  ok: boolean
+  favorited: boolean
+  error?: string
+}
+
 /** 由主进程注入的数据读取器：HTTP 服务本身不碰 SQLite，方便单独测试 */
 export interface LanServiceDeps {
   /** 本地片库搜索（主进程负责隐藏 / 禁用站点的过滤） */
@@ -226,6 +321,16 @@ export interface LanServiceDeps {
   downloads: (videoId?: number) => LanDownloadsPayload
   /** 读取缓存包里的文件；记录不可播 / 路径非法时返回 null */
   cachedFile: (recordId: string, relativePath: string) => Promise<LanCacheFile | null>
+  /** 某部片的续播位置（最近一条没看完的进度） */
+  progress: (videoId: number) => LanProgressPayload
+  /** 网页端上报进度：直接写 watch-store，和桌面端「继续观看」同一份数据 */
+  saveProgress: (input: LanProgressInput) => { ok: boolean; error?: string }
+  /** 首页「继续观看」：最近开播、还没看完的几部 */
+  recent: (limit: number) => LanRecentPayload
+  /** 收藏列表（展示端口径，已删除的静默跳过） */
+  favorites: () => LanFavoritesPayload
+  /** 收藏 / 取消收藏：和桌面端收藏页同一张表 */
+  toggleFavorite: (videoId: number) => LanFavoriteResult
   /** 服务状态变化（启动 / 停止 / 意外退出）时通知控制台 */
   onChange?: (state: LanServiceState) => void
 }

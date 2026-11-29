@@ -7,6 +7,8 @@ import {
   readStoredAccent,
   readStoredTheme
 } from '../theme/appearance'
+import { ErrorBoundary } from '../components/ErrorBoundary'
+import { installErrorReporting } from '../utils/report-error'
 import './player.css'
 
 /**
@@ -30,8 +32,12 @@ async function boot(): Promise<void> {
     // 主进程还没上报过外观：下面沿用本地存的强调色与配色
   }
   applyPlayerAppearance(findAccent(accentKey), findTheme(themeKey))
+  // 播放页的报错同样进主进程日志（E-07）；错误边界挂在最外层，别让黑屏当结局
+  installErrorReporting()
   createRoot(document.getElementById('player-root')!).render(
-    <PlayerApp initialAccent={accentKey} />
+    <ErrorBoundary>
+      <PlayerApp initialAccent={accentKey} />
+    </ErrorBoundary>
   )
 }
 

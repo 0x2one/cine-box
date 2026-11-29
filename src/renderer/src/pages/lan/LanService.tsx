@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Alert, App, Button, InputNumber, QRCode, Select, Spin } from 'antd'
+import { Alert, App, Button, Input, InputNumber, QRCode, Select, Spin, Switch } from 'antd'
 import {
   AppstoreOutlined,
   CopyOutlined,
@@ -54,19 +54,26 @@ function LanServicePanel({ title, desc }: { title: string; desc: string }): Reac
   const [host, setHost] = useState('0.0.0.0')
   const [port, setPort] = useState(8090)
   const [error, setError] = useState('')
+  /** 访问保护（D-01）：待保存的新 PIN */
+  const [pin, setPin] = useState('')
+  const [savingAuth, setSavingAuth] = useState(false)
+
+  const applyState = useCallback((next: LanServiceState): void => {
+    setState(next)
+    setHost(next.host)
+    setPort(next.port)
+  }, [])
 
   const load = useCallback(async (): Promise<void> => {
     try {
       const next = await window.api.lan.state()
-      setState(next)
-      setHost(next.host)
-      setPort(next.port)
+      applyState(next)
     } catch {
       message.error('读取局域网服务状态失败')
     } finally {
       setLoading(false)
     }
-  }, [message])
+  }, [applyState, message])
 
   useEffect(() => {
     // load 是异步函数，setState 在 await 之后执行；规则按调用点误报，这里显式关闭
@@ -76,13 +83,13 @@ function LanServicePanel({ title, desc }: { title: string; desc: string }): Reac
 
   useEffect(() => {
     return window.api.lan.onChange((next) => {
-      setState(next)
-      setHost(next.host)
-      setPort(next.port)
+      applyState(next)
     })
-  }, [])
+  }, [applyState])
 
   const running = state?.running ?? false
+  const authEnabled = state?.authEnabled ?? false
+  const hasPin = state?.hasPin ?? false
   const primaryUrl = state?.urls[0] ?? ''
   const hasLanAddress = useMemo(
     () => (state?.addresses ?? []).some((item) => !item.loopback),
@@ -109,7 +116,7 @@ function LanServicePanel({ title, desc }: { title: string; desc: string }): Reac
     setError('')
     try {
       const result = await window.api.lan.start({ host, port })
-      setState(result.state)
+      applyState(result.state)
       if (!result.ok) {
         setError(START_ERRORS[result.error ?? ''] ?? '启动失败，请稍后再试')
         return
@@ -126,13 +133,78 @@ function LanServicePanel({ title, desc }: { title: string; desc: string }): Reac
     setStopping(true)
     try {
       const next = await window.api.lan.stop()
-      setState(next)
+      applyState(next)
       setError('')
       message.success('局域网服务已关闭')
     } catch {
       message.error('关闭局域网服务失败')
     } finally {
       setStopping(false)
+    }
+  }
+
+  /** 访问保护（D-01）：开关只是切 enabled，PIN 留着，下次可以直接打开 */
+  const toggleAuth = async (next: boolean): Promise<void> => {
+    setSavingAuth(true)
+    try {
+      const result = await window.api.lan.setAuth({ enabled: next })
+      applyState(result.state)
+      if (!result.ok) {
+        message.warning(
+          result.error === 'PIN_REQUIRED' ? '先设一个 PIN，再打开访问保护' : 'PIN 不合法，请用 4–6 位数字'
+        )
+        return
+      }
+      message.success(next ? '已开启访问保护，浏览器访问要输 PIN' : '已关闭访问保护')
+    } catch {
+      message.error('保存失败，请稍后再试')
+    } finally {
+      setSavingAuth(false)
+    }
+  }
+
+  /** 保存 PIN：第一次设 PIN 时顺手把开关也打开，少点一步 */
+  const savePin = async (): Promise<void> => {
+    if (!/^\d{4,6}$/.test(pin)) {
+      message.warning('PIN 需要 4–6 位数字')
+      return
+    }
+    setSavingAuth(true)
+    try {
+      const result = await window.api.lan.setAuth({
+        enabled: authEnabled || !hasPin,
+        pin
+      })
+      applyState(result.state)
+      if (!result.ok) {
+        message.warning(result.error === 'INVALID_PIN' ? 'PIN 需要 4–6 位数字' : '保存失败')
+        return
+      }
+      setPin('')
+      message.success(hasPin ? 'PIN 已更新，已登录的浏览器需要重新输入' : 'PIN 已保存，访问保护已开启')
+    } catch {
+      message.error('保存失败，请稍后再试')
+    } finally {
+      setSavingAuth(false)
+    }
+  }
+
+  /** 忘记 PIN 只能从桌面端重置：清掉 PIN 并关掉开关 */
+  const clearPin = async (): Promise<void> => {
+    setSavingAuth(true)
+    try {
+      const result = await window.api.lan.setAuth({ clearPin: true })
+      applyState(result.state)
+      setPin('')
+      if (!result.ok) {
+        message.error('重置失败，请稍后再试')
+        return
+      }
+      message.success('PIN 已清除，局域网内可以直接访问')
+    } catch {
+      message.error('重置失败，请稍后再试')
+    } finally {
+      setSavingAuth(false)
     }
   }
 
@@ -218,13 +290,18 @@ function LanServicePanel({ title, desc }: { title: string; desc: string }): Reac
             <span className={`lan-dot${running ? ' is-on' : ''}`} aria-hidden="true" />
             <strong>{running ? '服务运行中' : '服务未启动'}</strong>
             <span className="lan-status-sub">
-              {running ? '同一局域网里的手机、平板、电脑都能访问' : '启动后即可用浏览器打开片库'}
+              {running
+                ? authEnabled
+                  ? '同一局域网可访问，打开时要输 PIN'
+                  : '同一局域网里的手机、平板、电脑都能访问'
+                : '启动后即可用浏览器打开片库'}
             </span>
           </div>
 
           <div className="lan-url-block">
             <span className="lan-url-label">访问地址</span>
             <code className="lan-url">{primaryUrl || '—'}</code>
+            {authEnabled && <span className="lan-auth-badge">需要 PIN</span>}
           </div>
           {running && (state?.urls.length ?? 0) > 1 && (
             <p className="lan-alt-urls">其它可用地址：{state?.urls.slice(1).join('、')}</p>
@@ -324,6 +401,62 @@ function LanServicePanel({ title, desc }: { title: string; desc: string }): Reac
         <p className="lan-note">
           手机打不开时：先确认两台设备连的是同一个
           Wi-Fi，再在系统防火墙里允许「映盒影院」访问专用网络。
+        </p>
+      </div>
+
+      <div className="settings-card lan-auth">
+        <div className="lan-form-head has-switch">
+          <div>
+            <h3>访问保护</h3>
+            <p>
+              {authEnabled
+                ? '网页第一次打开要输 4–6 位 PIN，家里来客人 / 合租时片库不会完全敞开。'
+                : '打开后，手机 / 电脑第一次访问要输 PIN；关掉就恢复成「同一局域网谁都能看」。'}
+            </p>
+          </div>
+          <Switch
+            checked={authEnabled}
+            loading={savingAuth}
+            onChange={(next) => void toggleAuth(next)}
+            aria-label="访问时需要输入 PIN"
+          />
+        </div>
+
+        <div className="lan-pin-row">
+          <label className="lan-field lan-pin-field">
+            <span>{hasPin ? '重设 PIN' : '设置 PIN'}</span>
+            <Input.Password
+              value={pin}
+              onChange={(event) => setPin(event.target.value.replace(/\D/g, '').slice(0, 6))}
+              placeholder={hasPin ? '已设置，输入新 PIN 可重设' : '4–6 位数字'}
+              maxLength={6}
+              inputMode="numeric"
+              autoComplete="new-password"
+              onPressEnter={() => void savePin()}
+            />
+            <small>4–6 位数字；只存加盐哈希，忘记之后只能在桌面端重置。</small>
+          </label>
+          <div className="lan-pin-actions">
+            <Button
+              type="primary"
+              loading={savingAuth}
+              disabled={!/^\d{4,6}$/.test(pin)}
+              onClick={() => void savePin()}
+            >
+              保存 PIN
+            </Button>
+            {hasPin && (
+              <Button loading={savingAuth} onClick={() => void clearPin()}>
+                重置 PIN
+              </Button>
+            )}
+          </div>
+        </div>
+
+        <p className="lan-note">
+          PIN 在局域网里是明文 HTTP 传输，只适合家里这种可信网络——它挡的是「顺手点开」的客人，
+          不是强安全：拿到 PIN 的人随时可以转发给别人。改 PIN、关服务或退出应用之后，
+          已经登录的浏览器都要重新输一次。
         </p>
       </div>
 

@@ -41,6 +41,20 @@ export function clampDownloadConcurrency(value: unknown): number {
   return Math.min(Math.max(Math.floor(parsed), MIN_DOWNLOAD_CONCURRENCY), MAX_DOWNLOAD_CONCURRENCY)
 }
 
+/**
+ * 下载限速（F-01）：单位 KB/s，0 = 不限。
+ * 上限给到 1GB/s，实际上就是「别填个天文数字」；非法值回落到 0（不限）。
+ */
+export const DEFAULT_DOWNLOAD_SPEED_LIMIT = 0
+export const MAX_DOWNLOAD_SPEED_LIMIT = 1024 * 1024
+
+export function clampDownloadSpeedLimit(value: unknown): number {
+  if (value === null || value === undefined || value === '') return DEFAULT_DOWNLOAD_SPEED_LIMIT
+  const parsed = Number(value)
+  if (!Number.isFinite(parsed) || parsed <= 0) return 0
+  return Math.min(Math.floor(parsed), MAX_DOWNLOAD_SPEED_LIMIT)
+}
+
 /** 单集内部同时下载的分片数：默认 3，最多 6 路（再高容易被站点限流 / 封 IP） */
 export const DEFAULT_DOWNLOAD_SEGMENT_CONCURRENCY = 3
 export const MIN_DOWNLOAD_SEGMENT_CONCURRENCY = 1
@@ -99,6 +113,8 @@ export interface AppSettings {
   downloadConcurrency: number
   /** 单集内部同时下载的分片数（1–6） */
   downloadSegmentConcurrency: number
+  /** 下载限速（KB/s，0 = 不限）：所有缓存任务共用一个令牌桶 */
+  downloadSpeedLimit: number
   /** 网络代理：禁用 / 系统代理 / 自定义（HTTP、SOCKS5，可选身份验证） */
   network: NetworkSettings
   /** MCP HTTP 服务：开关、监听地址 / 端口、访问令牌 */
@@ -127,6 +143,7 @@ interface StoreFile {
   downloadPath?: string
   downloadConcurrency?: number
   downloadSegmentConcurrency?: number
+  downloadSpeedLimit?: number
   network?: Partial<NetworkSettings>
   mcp?: Partial<McpSettings>
   autoResume?: boolean
@@ -148,6 +165,7 @@ const DEFAULTS: AppSettings = {
   downloadPath: '',
   downloadConcurrency: DEFAULT_DOWNLOAD_CONCURRENCY,
   downloadSegmentConcurrency: DEFAULT_DOWNLOAD_SEGMENT_CONCURRENCY,
+  downloadSpeedLimit: DEFAULT_DOWNLOAD_SPEED_LIMIT,
   network: { ...DEFAULT_NETWORK_SETTINGS },
   mcp: { ...DEFAULT_MCP_SETTINGS },
   autoResume: false,
@@ -174,6 +192,8 @@ export interface AppSettingsStore {
   setDownloadConcurrency: (value: number | null) => AppSettings
   /** 单集内部的分片并发（1–6）；对之后开始的缓存任务生效 */
   setDownloadSegmentConcurrency: (value: number | null) => AppSettings
+  /** 全局限速（KB/s，0 = 不限）；立即生效，不打断在下载的任务 */
+  setDownloadSpeedLimit: (value: number | null) => AppSettings
   /** 网络代理配置；保存后由主进程立刻套用到 Chromium 网络栈 */
   setNetwork: (value: unknown) => AppSettings
   /** MCP 服务配置；由 MCP 控制器校验后再调用 */
@@ -237,6 +257,7 @@ export function createAppSettingsStore(): AppSettingsStore {
         downloadSegmentConcurrency: clampDownloadSegmentConcurrency(
           data?.downloadSegmentConcurrency
         ),
+        downloadSpeedLimit: clampDownloadSpeedLimit(data?.downloadSpeedLimit),
         network: normalizeNetworkSettings(data?.network),
         mcp: normalizeMcpSettings(data?.mcp),
         autoResume: data?.autoResume === true,
@@ -267,6 +288,7 @@ export function createAppSettingsStore(): AppSettingsStore {
       downloadPath: settings.downloadPath,
       downloadConcurrency: settings.downloadConcurrency,
       downloadSegmentConcurrency: settings.downloadSegmentConcurrency,
+      downloadSpeedLimit: settings.downloadSpeedLimit,
       network: settings.network,
       mcp: settings.mcp,
       autoResume: settings.autoResume,
@@ -353,6 +375,11 @@ export function createAppSettingsStore(): AppSettingsStore {
     },
     setDownloadConcurrency: (value: number | null) => {
       settings = { ...settings, downloadConcurrency: clampDownloadConcurrency(value) }
+      persist()
+      return snapshot()
+    },
+    setDownloadSpeedLimit: (value: number | null) => {
+      settings = { ...settings, downloadSpeedLimit: clampDownloadSpeedLimit(value) }
       persist()
       return snapshot()
     },

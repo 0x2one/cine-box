@@ -1005,6 +1005,8 @@ function DownloadPanel(): React.JSX.Element {
   const [path, setPath] = useState('')
   const [concurrency, setConcurrency] = useState(2)
   const [segmentConcurrency, setSegmentConcurrency] = useState(3)
+  /** 全局限速（KB/s，0 = 不限）：输入框先改本地，失焦 / 回车再落盘 */
+  const [speedLimit, setSpeedLimit] = useState(0)
   const [usage, setUsage] = useState<DownloadUsage | null>(null)
   const [loading, setLoading] = useState(true)
   const [picking, setPicking] = useState(false)
@@ -1029,6 +1031,7 @@ function DownloadPanel(): React.JSX.Element {
       setPath(settings.downloadPath)
       setConcurrency(settings.downloadConcurrency)
       setSegmentConcurrency(settings.downloadSegmentConcurrency)
+      setSpeedLimit(settings.downloadSpeedLimit)
       setLoading(false)
     })
     return () => {
@@ -1087,8 +1090,26 @@ function DownloadPanel(): React.JSX.Element {
       .catch(() => message.error('保存分片并发设置失败'))
   }
 
-  const openDirectory = async (): Promise<void> => {
-    const result = await window.api.downloads.openFolder()
+  /**
+   * 全局限速（F-01）：0 = 不限。
+   * 输入框每次敲键都改本地显示，失焦 / 回车才落盘 —— 免得输「1024」的中间态（1、10、102）
+   * 被逐次写进设置、还把正在下载的任务来回改速。
+   */
+  const commitSpeedLimit = (): void => {
+    void window.api.downloads
+      .setSpeedLimit(speedLimit)
+      .then((saved) => {
+        setSpeedLimit(saved.downloadSpeedLimit)
+        message.success(
+          saved.downloadSpeedLimit > 0
+            ? `下载限速已设为 ${saved.downloadSpeedLimit} KB/s`
+            : '已取消下载限速'
+        )
+      })
+      .catch(() => message.error('保存下载限速失败'))
+  }
+
+  const openDirectory = async (): Promise<void> => {    const result = await window.api.downloads.openFolder()
     if (!result.ok) message.error('打开下载目录失败')
   }
 
@@ -1221,6 +1242,25 @@ function DownloadPanel(): React.JSX.Element {
               value,
               label: `${value}`
             }))}
+          />
+        </SettingRow>
+
+        <SettingRow
+          title="下载限速"
+          description="所有缓存任务加起来的最高速度，单位 KB/s；填 0 表示不限。改完立即生效，不用中断正在下载的任务"
+        >
+          <InputNumber
+            value={speedLimit}
+            min={0}
+            max={1024 * 1024}
+            step={128}
+            precision={0}
+            disabled={loading}
+            style={{ width: 160 }}
+            addonAfter="KB/s"
+            onChange={(value) => setSpeedLimit(Number(value) || 0)}
+            onBlur={commitSpeedLimit}
+            onPressEnter={commitSpeedLimit}
           />
         </SettingRow>
       </SettingsCard>

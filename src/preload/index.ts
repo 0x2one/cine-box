@@ -33,7 +33,13 @@ const api = {
       return () => {
         ipcRenderer.removeListener('player:load', handler)
       }
-    }
+    },
+    /** 截图（C-04）：PNG data URL 交给主进程落盘，返回真实路径 */
+    saveScreenshot: (input: ScreenshotSaveInput): Promise<ScreenshotSaveResult> =>
+      ipcRenderer.invoke('player:saveScreenshot', input),
+    /** 打开「截图」目录（没有就先建） */
+    openScreenshotFolder: (): Promise<{ ok: boolean }> =>
+      ipcRenderer.invoke('player:openScreenshotFolder')
   },
   /** 观看进度（A-01 / A-02）：播放页上报、首页「继续观看」、剧集面板标记 */
   watch: {
@@ -191,6 +197,9 @@ const api = {
     /** 单集内部的分片并发（1–6），对之后开始的缓存任务生效 */
     setSegmentConcurrency: (value: number): Promise<AppSettings> =>
       ipcRenderer.invoke('downloads:setSegmentConcurrency', value),
+    /** 全局限速（KB/s，0 = 不限）：立即生效，不打断在下载的任务 */
+    setSpeedLimit: (value: number): Promise<AppSettings> =>
+      ipcRenderer.invoke('downloads:setSpeedLimit', value),
     /** 播放页缓存当前集 / 多选批量：主进程按详情解析地址并入队 */
     cache: (input: DownloadCacheInput): Promise<DownloadCacheResult> =>
       ipcRenderer.invoke('downloads:cache', input),
@@ -378,6 +387,8 @@ const api = {
       ipcRenderer.invoke('videos:capacity', options),
     scanCapacity: (options?: { fixMissing?: boolean }): Promise<VideoCapacityScanResult> =>
       ipcRenderer.invoke('videos:capacity:scan', options),
+    /** 整理缓存库（E-09）：wal_checkpoint + VACUUM，跑在 worker 线程里 */
+    vacuum: (): Promise<VideoVacuumResult> => ipcRenderer.invoke('videos:capacity:vacuum'),
     /** 清掉没有任何来源的视频（容量页的手动修复入口） */
     clearOrphans: (): Promise<VideoOrphanPurgeResult> => ipcRenderer.invoke('videos:orphans:clear'),
     clearDetails: (options?: { siteId?: string }): Promise<DetailClearResult> =>
@@ -469,11 +480,26 @@ const api = {
       }
     }
   },
+  /** 日志与诊断（E-07）：渲染层报错误 + 导出诊断包 */
+  log: {
+    /** 渲染层的 window.onerror / unhandledrejection / ErrorBoundary 上报到这里 */
+    error: (input: RendererErrorInput): Promise<{ ok: boolean; error?: string }> =>
+      ipcRenderer.invoke('log:error', input)
+  },
+  diagnostics: {
+    /** 导出诊断信息（zip：版本、设置快照、库统计、日志）；用户在保存框里取消返回 canceled */
+    export: (): Promise<DiagnosticsExportResult> => ipcRenderer.invoke('diagnostics:export'),
+    /** 打开日志目录 */
+    openLogs: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('diagnostics:openLogs')
+  },
   lan: {
     state: (): Promise<LanServiceState> => ipcRenderer.invoke('lan:state'),
     start: (input: { host: string; port: number }): Promise<LanStartResult> =>
       ipcRenderer.invoke('lan:start', input),
     stop: (): Promise<LanServiceState> => ipcRenderer.invoke('lan:stop'),
+    /** 访问保护（D-01）：开关 PIN / 设新 PIN / 重置 */
+    setAuth: (input: LanSetAuthInput): Promise<LanSetAuthResult> =>
+      ipcRenderer.invoke('lan:setAuth', input),
     open: (): Promise<boolean> => ipcRenderer.invoke('lan:open'),
     onChange: (callback: (state: LanServiceState) => void): (() => void) => {
       const handler = (_event: Electron.IpcRendererEvent, state: LanServiceState): void =>

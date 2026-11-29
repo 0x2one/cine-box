@@ -4,6 +4,8 @@ import {
   ArrowLeftOutlined,
   CloudDownloadOutlined,
   DownloadOutlined,
+  FileZipOutlined,
+  FolderOpenOutlined,
   ReloadOutlined,
   SyncOutlined,
   ThunderboltOutlined
@@ -168,6 +170,60 @@ function UpdateSection({ canUpdate }: { canUpdate: boolean | null }): React.JSX.
 const APP_INTRO =
   '映盒影院是一款轻量的桌面影音应用，界面固定为简体中文。无边框窗口配自绘操作栏，常驻系统托盘并支持全局快捷键唤起，可切换浅色 / 深色主题与主题色，内置应用内更新。影音内容界面仍在建设中。'
 
+/** 诊断信息（E-07）：打不开 / 卡死时，导出一份日志和运行信息发给开发者 */
+function DiagnosticsSection(): React.JSX.Element {
+  const { message } = App.useApp()
+  const [exporting, setExporting] = useState(false)
+
+  const exportDiagnostics = (): void => {
+    setExporting(true)
+    void window.api.diagnostics
+      .export()
+      .then((result) => {
+        if (result.canceled) return
+        if (!result.ok) {
+          message.error('导出失败，请检查目标位置是否可写')
+          return
+        }
+        const size = result.bytes ? ` · ${formatBytes(result.bytes)}` : ''
+        message.success(`诊断信息已保存${size}`)
+      })
+      .catch(() => message.error('导出失败，请稍后再试'))
+      .finally(() => setExporting(false))
+  }
+
+  const openLogs = (): void => {
+    void window.api.diagnostics
+      .openLogs()
+      .then((result) => {
+        if (!result.ok) message.error('打开日志目录失败')
+      })
+      .catch(() => message.error('打开日志目录失败'))
+  }
+
+  return (
+    <>
+      <div className="about-divider" />
+      <div className="settings-row">
+        <div className="settings-row-text">
+          <span className="settings-row-title">诊断信息</span>
+          <span className="settings-row-desc">
+            打不开或卡住时，导出一份压缩包：版本、设置快照、片库统计和最近的日志（密码 / 令牌 / PIN 已打码）
+          </span>
+        </div>
+        <div className="settings-row-control">
+          <Button icon={<FileZipOutlined />} loading={exporting} onClick={exportDiagnostics}>
+            导出诊断信息
+          </Button>
+          <Button type="text" icon={<FolderOpenOutlined />} onClick={openLogs}>
+            日志目录
+          </Button>
+        </div>
+      </div>
+    </>
+  )
+}
+
 /** 关于面板：设置页的「关于」分区与独立关于页共用 */
 export function AboutPanel(): React.JSX.Element {
   const [info, setInfo] = useState<AppInfo | null>(null)
@@ -200,6 +256,7 @@ export function AboutPanel(): React.JSX.Element {
       </div>
       <div className="about-divider" />
       <UpdateSection canUpdate={info?.canUpdate ?? null} />
+      <DiagnosticsSection />
     </section>
   )
 }

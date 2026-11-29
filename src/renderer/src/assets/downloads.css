@@ -28,6 +28,21 @@
   margin-left: auto;
 }
 
+/* 页头第二行：当前总速度 + 限速（F-01），只在下载中心显示 */
+.downloads-speed {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 6px 0 0;
+  color: var(--text-faint);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.downloads-speed span:first-child {
+  color: var(--text-muted);
+}
+
 .downloads-body {
   margin-top: 14px;
 }

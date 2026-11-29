@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { App, Button, Checkbox, Modal, Radio, Spin, Tooltip } from 'antd'
 import {
   ClearOutlined,
+  CompressOutlined,
   DatabaseOutlined,
   DeleteOutlined,
   FileTextOutlined,
@@ -26,6 +27,9 @@ function CapacityPanel({ title, desc }: { title: string; desc: string }): React.
   /** 要删掉全部缓存数据的站点 id，空串 = 弹窗关着 */
   const [purgeTarget, setPurgeTarget] = useState('')
   const [clearing, setClearing] = useState<'details' | 'all' | 'orphans' | 'site' | null>(null)
+  /** 整理数据库（E-09）：确认弹窗 + 进行中状态 */
+  const [vacuumOpen, setVacuumOpen] = useState(false)
+  const [vacuuming, setVacuuming] = useState(false)
 
   const load = useCallback(async (): Promise<void> => {
     try {
@@ -173,6 +177,39 @@ function CapacityPanel({ title, desc }: { title: string; desc: string }): React.
     }
   }
 
+  /**
+   * 整理数据库（E-09）：VACUUM 会重写整个文件，先确认再跑。
+   * 主进程把活丢给 worker 线程，界面不会僵住，但采集 / 下载正在写库时会撞上 BUSY。
+   */
+  const vacuum = async (): Promise<void> => {
+    setVacuuming(true)
+    setVacuumOpen(false)
+    try {
+      const result = await window.api.videos.vacuum()
+      if (!result.ok) {
+        if (result.error === 'DISK_FULL') {
+          message.warning('磁盘剩余空间不够（整理需要约 2 倍库大小），先清理一点再试')
+        } else if (result.error === 'BUSY') {
+          message.warning('数据库正在被写入（可能在采集），等任务结束再整理')
+        } else {
+          message.error('整理失败，请稍后再试')
+        }
+        return
+      }
+      const seconds = Math.max(1, Math.round(result.elapsedMs / 1000))
+      if (result.freedBytes > 0) {
+        message.success(`整理完成，释放 ${formatBytes(result.freedBytes)}（用时 ${seconds} 秒）`)
+      } else {
+        message.success(`整理完成，库本来就很紧凑（用时 ${seconds} 秒）`)
+      }
+      await load()
+    } catch {
+      message.error('整理失败，请稍后再试')
+    } finally {
+      setVacuuming(false)
+    }
+  }
+
   return (
     <>
       <div className="settings-panel-head has-actions">
@@ -197,6 +234,16 @@ function CapacityPanel({ title, desc }: { title: string; desc: string }): React.
           >
             清理详情
           </Button>
+          <Tooltip title="重写缓存库文件、回收空闲页：体积会变小，查询也少扫无效数据">
+            <Button
+              icon={<CompressOutlined />}
+              loading={vacuuming}
+              disabled={!capacity}
+              onClick={() => setVacuumOpen(true)}
+            >
+              整理数据库
+            </Button>
+          </Tooltip>
           <Button danger icon={<ClearOutlined />} onClick={() => setClearAllOpen(true)}>
             清空全部
           </Button>
@@ -445,6 +492,27 @@ function CapacityPanel({ title, desc }: { title: string; desc: string }): React.
           <p className="capacity-warning">
             站点、在线分类、本地分类、绑定关系与定时采集计划不受影响。正常的删除站点与全量替换都会顺手清掉这类行，
             这里只是修复旧版本或异常中断留下的数据。
+          </p>
+        </div>
+      </Modal>
+
+      <Modal
+        title="整理数据库"
+        open={vacuumOpen}
+        okText="开始整理"
+        cancelText="取消"
+        confirmLoading={vacuuming}
+        onOk={() => void vacuum()}
+        onCancel={() => setVacuumOpen(false)}
+        width={480}
+      >
+        <div className="capacity-clear">
+          <p className="capacity-warning">
+            {`缓存库会整个重写一遍（VACUUM），回收删除数据留下的空闲页：现在 ${formatBytes(capacity?.dbBytes ?? 0)}，整理需要约 2 倍的磁盘空间，空间不够会直接提示。`}
+          </p>
+          <p className="capacity-warning">
+            大库可能要几十秒，整理跑在后台线程，界面不会卡；但正在采集 / 下载写库的时候容易失败，等任务结束再整理更稳。
+            整理只改文件结构，不动任何数据。
           </p>
         </div>
       </Modal>

@@ -63,6 +63,7 @@ export function createLanCache(store: Pick<DownloadStore, 'list' | 'find'>): Lan
         title: record.title,
         episodeName: record.episodeName,
         sourceName: record.sourceName,
+        sourceId: typeof record.sourceId === 'number' ? record.sourceId : 0,
         lineIndex: typeof record.lineIndex === 'number' ? record.lineIndex : 0,
         episodeIndex: typeof record.episodeIndex === 'number' ? record.episodeIndex : 0,
         size: record.size,

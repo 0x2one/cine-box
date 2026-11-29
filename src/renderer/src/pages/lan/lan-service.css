@@ -219,6 +219,59 @@
   line-height: 1.7;
 }
 
+/* ── 访问保护（D-01） ── */
+
+.lan-form-head.has-switch {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.lan-form-head.has-switch > div {
+  min-width: 0;
+}
+
+.lan-form-head.has-switch .ant-switch {
+  flex: none;
+  margin-top: 2px;
+}
+
+.lan-pin-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 14px;
+  padding: 15px 18px 6px;
+}
+
+.lan-pin-field {
+  flex: 1;
+  max-width: 320px;
+}
+
+.lan-pin-field .ant-input-affix-wrapper {
+  letter-spacing: 0.18em;
+}
+
+.lan-pin-actions {
+  display: flex;
+  flex: none;
+  gap: 8px;
+  padding-bottom: 22px;
+}
+
+.lan-auth-badge {
+  flex: none;
+  padding: 2px 8px;
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+  font-size: 10.5px;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
 .lan-features {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

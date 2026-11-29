@@ -45,6 +45,11 @@ export interface HlsDownloadOptions {
   onProgress?: (progress: HlsDownloadProgress) => void
   /** 单个 playlist 内部的分片并发数，默认 3 */
   concurrency?: number
+  /**
+   * 全局限速（F-01）：每读到一段字节就领一次令牌，限速 0 时不调用。
+   * 由 `download-engine` 传进来，同一个令牌桶被所有任务共用。
+   */
+  throttle?: (bytes: number, signal?: AbortSignal) => Promise<void>
 }
 
 export interface HlsDownloadResult {
@@ -88,6 +93,8 @@ interface DownloadContext {
   signal: AbortSignal
   concurrency: number
   onProgress?: (progress: HlsDownloadProgress) => void
+  /** 全局限速（F-01）：没配置就不传，走原来的整段 arrayBuffer */
+  throttle?: (bytes: number, signal?: AbortSignal) => Promise<void>
   downloaded: number
   totalSegments: number
   receivedBytes: number
@@ -204,9 +211,50 @@ function requestHeaders(url: string, range?: string): Record<string, string> {
   return headers
 }
 
+/**
+ * 按流读响应体：每读一段先跟令牌桶领令牌，再攒起来。
+ * 不这么做的话 `arrayBuffer()` 是一次性把整段拉完，限速只能等到读完之后才知道用了多少，
+ * 等于没限。顺手在流里检查大小上限，超大分片能早点断掉，不占满内存。
+ */
+async function readThrottled(
+  response: Response,
+  ctx: DownloadContext
+): Promise<Uint8Array> {
+  const throttle = ctx.throttle
+  const body = response.body
+  if (!throttle || !body) return new Uint8Array(await response.arrayBuffer())
+  const reader = body.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  try {
+    for (;;) {
+      throwIfAborted(ctx.signal)
+      const { done, value } = await reader.read()
+      if (done) break
+      if (!value || value.byteLength === 0) continue
+      total += value.byteLength
+      if (total > MAX_RESOURCE_BYTES) {
+        throw new HlsDownloadError('TOO_LARGE', '单个分片超过大小上限')
+      }
+      await throttle(value.byteLength, ctx.signal)
+      chunks.push(value)
+    }
+  } finally {
+    // 提前退出（超限 / 取消）时把连接放掉，别让 fetch 继续在后台收数据
+    reader.releaseLock()
+  }
+  if (chunks.length === 1) return chunks[0]
+  const merged = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    merged.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return merged
+}
+
 /** 带超时 / 重试 / 取消的 GET；返回字节、状态码和最终地址（跟随重定向后的 base） */
-async function fetchResource(
-  ctx: DownloadContext,
+async function fetchResource(  ctx: DownloadContext,
   url: string,
   range?: string
 ): Promise<{ bytes: Uint8Array; status: number; url: string }> {
@@ -230,7 +278,9 @@ async function fetchResource(
         }
         throw new HlsDownloadError(`HTTP_${response.status}`, `HTTP ${response.status}`)
       }
-      const bytes = new Uint8Array(await response.arrayBuffer())
+      const bytes = ctx.throttle
+        ? await readThrottled(response, ctx)
+        : new Uint8Array(await response.arrayBuffer())
       if (bytes.byteLength > MAX_RESOURCE_BYTES) {
         throw new HlsDownloadError('TOO_LARGE', '单个分片超过大小上限')
       }
@@ -649,6 +699,7 @@ export async function downloadHlsPackage(options: HlsDownloadOptions): Promise<H
     signal: options.signal,
     concurrency: Math.max(1, options.concurrency ?? SEGMENT_CONCURRENCY),
     onProgress: options.onProgress,
+    throttle: options.throttle,
     downloaded: 0,
     totalSegments: 0,
     receivedBytes: 0,

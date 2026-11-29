@@ -2069,6 +2069,74 @@ button {
   background: color-mix(in srgb, var(--accent) 26%, transparent);
 }
 
+/* ── 截图提示（C-04） ── */
+
+/* 挂在播放器元素里面（portal），全屏时也看得见；z-index 压过 ArtPlayer 的控制条（60） */
+.player-shot-chip {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  z-index: 70;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  max-width: calc(100% - 24px);
+  padding: 5px 8px 5px 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 34%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, #0c0f13 82%, transparent);
+  color: var(--text);
+  font-size: 11.5px;
+  line-height: 1.5;
+  backdrop-filter: blur(8px);
+  box-shadow: 0 10px 24px -18px rgb(0 0 0 / 70%);
+}
+
+.player-shot-text {
+  overflow: hidden;
+  min-width: 0;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.player-shot-chip button {
+  flex: none;
+  padding: 2px 9px;
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+  font-family: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.player-shot-chip button:hover {
+  background: color-mix(in srgb, var(--accent) 26%, transparent);
+}
+
+/* 关闭按钮：只有一颗 ×，不描边不填色，免得和「打开文件夹」抢注意力 */
+.player-shot-chip button.player-shot-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
+.player-shot-chip button.player-shot-close:hover {
+  background: color-mix(in srgb, var(--text) 14%, transparent);
+  color: var(--text);
+}
+
 /* ── 剧集进度标记（A-05） ── */
 
 .episode-watch {

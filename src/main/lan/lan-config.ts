@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'fs'
 import { isIPv4 } from 'net'
 import { networkInterfaces } from 'os'
 import { dirname, join } from 'path'
+import { EMPTY_LAN_AUTH, hasLanPin, type LanAuthConfig } from './lan-auth'
 import {
   LAN_ALL_INTERFACES,
   LAN_DEFAULT_PORT,
@@ -13,9 +14,15 @@ import {
 export interface LanConfig {
   host: string
   port: number
+  /** PIN 鉴权（D-01）：关掉时是「局域网内谁都能看」 */
+  auth: LanAuthConfig
 }
 
-const DEFAULT_CONFIG: LanConfig = { host: LAN_ALL_INTERFACES, port: LAN_DEFAULT_PORT }
+const DEFAULT_CONFIG: LanConfig = {
+  host: LAN_ALL_INTERFACES,
+  port: LAN_DEFAULT_PORT,
+  auth: { ...EMPTY_LAN_AUTH }
+}
 const CONFIG_FILE = 'config.json'
 
 /** 网卡排序：家用网段优先，其次是其它 IPv4，最后才是回环 */
@@ -107,11 +114,23 @@ export function urlsFor(host: string, port: number, addresses: LanAddress[]): st
 /** 读配置时宽松一点：文件坏了 / 值非法都退回默认值，不影响应用启动 */
 export function createLanConfigStore(dataDir: string): {
   get: () => LanConfig
-  save: (config: LanConfig) => LanConfig
+  /** 只改监听地址，鉴权配置原样保留 */
+  saveAddress: (host: string, port: number) => LanConfig
+  /** 只改鉴权配置，监听地址原样保留 */
+  saveAuth: (auth: LanAuthConfig) => LanConfig
   file: string
 } {
   const file = join(dataDir, 'Lan', CONFIG_FILE)
   let cached: LanConfig | null = null
+
+  const readAuth = (raw: unknown): LanAuthConfig => {
+    const parsed = (raw && typeof raw === 'object' ? raw : {}) as Partial<LanAuthConfig>
+    const pinHash = typeof parsed.pinHash === 'string' ? parsed.pinHash.trim() : ''
+    const pinSalt = typeof parsed.pinSalt === 'string' ? parsed.pinSalt.trim() : ''
+    const auth: LanAuthConfig = { enabled: false, pinHash, pinSalt }
+    // 没有完整 PIN 的配置不允许是「开启」状态，否则网页端会被永远锁在门外
+    return { ...auth, enabled: parsed.enabled === true && hasLanPin(auth) }
+  }
 
   const readFile = (): LanConfig => {
     try {
@@ -120,27 +139,39 @@ export function createLanConfigStore(dataDir: string): {
       const port = Number(parsed.port)
       return {
         host: isValidLanHost(host) ? host : DEFAULT_CONFIG.host,
-        port: isValidLanPort(port) ? port : DEFAULT_CONFIG.port
+        port: isValidLanPort(port) ? port : DEFAULT_CONFIG.port,
+        auth: readAuth(parsed.auth)
       }
     } catch {
-      return { ...DEFAULT_CONFIG }
+      return { ...DEFAULT_CONFIG, auth: { ...DEFAULT_CONFIG.auth } }
     }
+  }
+
+  const persist = (): LanConfig => {
+    const next = cached ?? readFile()
+    try {
+      mkdirSync(dirname(file), { recursive: true })
+      writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`, 'utf-8')
+    } catch (error) {
+      console.error('保存局域网服务配置失败', error)
+    }
+    return { ...next, auth: { ...next.auth } }
   }
 
   return {
     get: () => {
       if (!cached) cached = readFile()
-      return { ...cached }
+      return { ...cached, auth: { ...cached.auth } }
     },
-    save: (config) => {
-      cached = { host: config.host, port: config.port }
-      try {
-        mkdirSync(dirname(file), { recursive: true })
-        writeFileSync(file, `${JSON.stringify(cached, null, 2)}\n`, 'utf-8')
-      } catch (error) {
-        console.error('保存局域网服务配置失败', error)
-      }
-      return { ...cached }
+    saveAddress: (host, port) => {
+      const current = cached ?? readFile()
+      cached = { host, port, auth: { ...current.auth } }
+      return persist()
+    },
+    saveAuth: (auth) => {
+      const current = cached ?? readFile()
+      cached = { host: current.host, port: current.port, auth: { ...auth } }
+      return persist()
     },
     file
   }

@@ -79,7 +79,25 @@ interface PlayerApi {
   open: (input: PlayerOpenInput) => Promise<PlayerOpenResult>
   payload: () => Promise<PlayerPayload | null>
   onLoad: (callback: (payload: PlayerPayload) => void) => () => void
+  /** 截图（C-04）：把当前画面的 PNG 交给主进程存到「下载目录 / 截图」 */
+  saveScreenshot: (input: ScreenshotSaveInput) => Promise<ScreenshotSaveResult>
+  /** 打开「截图」目录（没有就先建出来） */
+  openScreenshotFolder: () => Promise<{ ok: boolean }>
 }
+
+/** 播放页截图（C-04）：渲染层只给画面和时间，文件名由主进程拼 */
+interface ScreenshotSaveInput {
+  /** `canvas.toDataURL('image/png')` 的结果 */
+  dataUrl: string
+  /** 片名 / 集名：拼进「片名-集名-时间.png」，缺省就只写时间 */
+  title?: string
+  episode?: string
+}
+
+type ScreenshotSaveResult =
+  | { ok: true; path: string }
+  /** INVALID_IMAGE：不是合法 PNG（或被 canvas 污染拿不到像素）；WRITE_FAILED：写不进去 */
+  | { ok: false; error: 'INVALID_IMAGE' | 'WRITE_FAILED' }
 
 /**
  * 画中画小窗：应用自己的置顶小窗口（浏览器原生画中画顶部那颗来源标签是 Chromium 画的，
@@ -224,6 +242,8 @@ interface AppSettings {
   downloadConcurrency: number
   /** 单集内部同时下载的分片数（1–6） */
   downloadSegmentConcurrency: number
+  /** 下载限速（KB/s，0 = 不限）：所有缓存任务共用一个令牌桶 */
+  downloadSpeedLimit: number
   /** 网络代理配置 */
   network: NetworkSettings
   /** MCP 服务配置 */
@@ -938,6 +958,19 @@ interface VideoCapacityScanResult extends VideoCapacity {
   drift: VideoCapacityDrift | null
 }
 
+/** 容量页「整理数据库」的结果（E-09） */
+interface VideoVacuumResult {
+  ok: boolean
+  /** DISK_FULL：剩余空间不够约 2 倍库大小；BUSY：采集 / 写入正占用；FAILED：其它原因 */
+  error?: 'DISK_FULL' | 'BUSY' | 'FAILED'
+  /** 整理前后的 db + wal + shm 字节数 */
+  beforeBytes: number
+  afterBytes: number
+  freedBytes: number
+  elapsedMs: number
+  freeBytes: number
+}
+
 /** 容量页「清理无来源视频」的结果 */
 interface VideoOrphanPurgeResult {
   ok: boolean
@@ -1297,6 +1330,8 @@ interface VideosApi {
   /** { sites: false } 跳过按站点分组的统计 */
   capacity: (options?: { sites?: boolean }) => Promise<VideoCapacity>
   scanCapacity: (options?: { fixMissing?: boolean }) => Promise<VideoCapacityScanResult>
+  /** 整理缓存库（E-09）：wal_checkpoint + VACUUM，主进程不阻塞（worker 线程里跑） */
+  vacuum: () => Promise<VideoVacuumResult>
   /** 清掉没有任何来源的视频（容量页的手动修复入口） */
   clearOrphans: () => Promise<VideoOrphanPurgeResult>
   clearDetails: (options?: { siteId?: string }) => Promise<DetailClearResult>
@@ -1530,6 +1565,10 @@ interface LanServiceState {
   error?: string
   /** ISO 8601；服务没启动时为空串 */
   startedAt: string
+  /** 是否要求输 PIN 才能访问（D-01） */
+  authEnabled: boolean
+  /** 已经设过 PIN：关掉开关时 PIN 仍然留着 */
+  hasPin: boolean
 }
 
 type LanStartError =
@@ -1546,11 +1585,29 @@ interface LanStartResult {
   state: LanServiceState
 }
 
+/** 访问保护：只改开关 / 设新 PIN / 重置 */
+interface LanSetAuthInput {
+  enabled?: boolean
+  /** 新的 4–6 位数字 PIN；不传就只改开关 */
+  pin?: string
+  /** 清空 PIN 并关掉鉴权（忘记 PIN 时的重置入口） */
+  clearPin?: boolean
+}
+
+interface LanSetAuthResult {
+  ok: boolean
+  /** INVALID_PIN：不是 4–6 位数字；PIN_REQUIRED：没设过 PIN 就想打开开关 */
+  error?: 'INVALID_PIN' | 'PIN_REQUIRED'
+  state: LanServiceState
+}
+
 interface LanApi {
   state: () => Promise<LanServiceState>
   /** 启动 / 换地址重启：成功后配置落盘 */
   start: (input: { host: string; port: number }) => Promise<LanStartResult>
   stop: () => Promise<LanServiceState>
+  /** 整权（D-01）：开关 PIN、设新 PIN、重置 */
+  setAuth: (input: LanSetAuthInput) => Promise<LanSetAuthResult>
   /** 用系统默认浏览器打开当前访问地址 */
   open: () => Promise<boolean>
   /** 服务在别处启动 / 停止 / 意外退出时推送最新状态 */
@@ -1845,6 +1902,8 @@ interface DownloadsApi {
   setConcurrency: (value: number) => Promise<AppSettings>
   /** 设置单集内部的分片并发（1–6），返回保存后的设置 */
   setSegmentConcurrency: (value: number) => Promise<AppSettings>
+  /** 设置全局限速（KB/s，0 = 不限）：立即生效，不打断在下载的任务 */
+  setSpeedLimit: (value: number) => Promise<AppSettings>
   /** 播放页缓存当前集 / 多选批量：主进程解析地址并入队 */
   cache: (input: DownloadCacheInput) => Promise<DownloadCacheResult>
   /** 某部视频已缓存 / 缓存中的集（播放页状态与优先缓存用） */
@@ -2032,6 +2091,26 @@ interface FavoritesApi {
   markSeen: (videoId: number) => Promise<{ ok: boolean }>
 }
 
+/** 渲染层报给主进程的一条错误（E-07）：window.onerror / unhandledrejection / ErrorBoundary */
+interface RendererErrorInput {
+  message: string
+  stack?: string
+  /** 来源：`window.onerror` / `unhandledrejection` / `ErrorBoundary`，外加当前页面 */
+  source?: string
+}
+
+interface DiagnosticsExportResult {
+  ok: boolean
+  /** 用户在保存框里点了取消 */
+  canceled?: boolean
+  /** 落盘的 zip 路径 */
+  path?: string
+  /** 包大小（字节） */
+  bytes?: number
+  /** WRITE_FAILED：写文件失败 */
+  error?: string
+}
+
 interface Api {
   app: AppApi
   player: PlayerApi
@@ -2049,10 +2128,24 @@ interface Api {
   videos: VideosApi
   cache: CacheApi
   updater: UpdaterApi
+  log: LogApi
+  diagnostics: DiagnosticsApi
   lan: LanApi
   cast: CastApi
   mcp: McpApi
   windowControls: WindowControls
+}
+
+interface LogApi {
+  /** 上报一条渲染层错误：主进程写进 Data/Logs/main.log（一分钟最多 20 条） */
+  error: (input: RendererErrorInput) => Promise<{ ok: boolean; error?: string }>
+}
+
+interface DiagnosticsApi {
+  /** 导出诊断信息 zip（版本、设置快照、库统计、日志；密码 / token / PIN 已打码） */
+  export: () => Promise<DiagnosticsExportResult>
+  /** 打开日志目录 */
+  openLogs: () => Promise<{ ok: boolean }>
 }
 
 interface Window {

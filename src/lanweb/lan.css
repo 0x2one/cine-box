@@ -765,6 +765,31 @@ p {
   transform: translateY(-4px);
 }
 
+/* 首页「继续观看」：海报底部压一条进度（D-03） */
+.poster-card.is-recent {
+  position: relative;
+}
+
+.poster-progress {
+  position: absolute;
+  right: 10px;
+  bottom: 46px;
+  left: 10px;
+  z-index: 2;
+  height: 3px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
+  pointer-events: none;
+}
+
+.poster-progress i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+}
+
 .poster-frame {
   position: relative;
   display: block;
@@ -1294,6 +1319,51 @@ p {
   gap: 8px;
 }
 
+/* 收藏心形（D-03）：未收藏是描边，收藏后实心粉红，和桌面端播放页那颗一个意思 */
+.heart-btn.is-on {
+  border-color: rgba(255, 95, 122, 0.5);
+  background: rgba(255, 95, 122, 0.12);
+  color: #ff8fa3;
+}
+
+.heart-btn.is-on svg {
+  fill: currentColor;
+}
+
+/* 续播提示：告诉用户「这不是从头」，并给一个从头播的出口 */
+.play-resume {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 14px;
+  padding: 9px 12px;
+  border: 1px solid rgba(58, 169, 232, 0.34);
+  border-radius: 12px;
+  background: rgba(58, 169, 232, 0.1);
+  color: var(--text);
+  font-size: 12.5px;
+}
+
+.play-resume[hidden] {
+  display: none;
+}
+
+.play-resume button {
+  padding: 3px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--accent);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.play-resume button:hover {
+  background: rgba(58, 169, 232, 0.16);
+}
+
 .play-intro {
   margin-top: 18px;
   padding: 18px;
@@ -1575,22 +1645,26 @@ p {
 
 /* ── 下载中心（本机缓存） ── */
 
-.downloads-hero {
+.downloads-hero,
+.favorites-hero {
   padding: 18px 0 22px;
 }
 
-.downloads-hero h1 {
+.downloads-hero h1,
+.favorites-hero h1 {
   margin: 12px 0 10px;
   font-size: clamp(26px, 5vw, 38px);
   font-weight: 700;
   letter-spacing: -0.02em;
 }
 
-.downloads-hero .hero-desc {
+.downloads-hero .hero-desc,
+.favorites-hero .hero-desc {
   margin-bottom: 10px;
 }
 
-.downloads-meta {
+.downloads-meta,
+.favorites-meta {
   margin: 0;
   color: var(--faint);
   font-size: 12px;
@@ -1906,5 +1980,129 @@ p {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+}
+
+/* ── 访问保护：PIN 登录页（D-01） ── */
+
+/* 登录页不铺 .page 的宽度，整块居中；!important 是因为 .app 平时是块级列表容器 */
+.app.is-login {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 100vh;
+  min-height: 100dvh;
+  padding: 24px;
+}
+
+.login-page {
+  width: 100%;
+  max-width: 360px;
+}
+
+.login-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 28px 24px 22px;
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.login-brand {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.login-brand svg {
+  width: 22px;
+  height: 22px;
+}
+
+.login-title {
+  margin: 4px 0 0;
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.login-desc {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.7;
+}
+
+.login-input {
+  width: 100%;
+  padding: 12px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: var(--bg-soft);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 20px;
+  letter-spacing: 0.5em;
+  text-align: center;
+}
+
+.login-input::placeholder {
+  color: var(--faint);
+  letter-spacing: 0.3em;
+}
+
+.login-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.login-error {
+  min-height: 16px;
+  margin: 0;
+  color: var(--danger);
+  font-size: 12px;
+}
+
+.login-btn {
+  padding: 12px 16px;
+  border: none;
+  border-radius: 12px;
+  background: var(--accent-strong);
+  color: #fff;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: filter 0.15s ease;
+}
+
+.login-btn:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.login-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.login-tip {
+  margin: 4px 0 0;
+  color: var(--faint);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+@media (max-width: 420px) {
+  .login-card {
+    padding: 24px 18px 18px;
   }
 }

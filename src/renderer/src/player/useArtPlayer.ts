@@ -6,6 +6,14 @@ const VOLUME_KEY = 'player-volume'
 const MUTED_KEY = 'player-muted'
 
 /**
+ * 倍速 / 画面比例（C-03）只记在「这一次播放会话」里：播放窗不关，换集、换线路（含在线 ↔
+ * 本机缓存）都沿用上次的值；从主界面打开另一部片时播放页按 `payload.token` 整块重挂载，
+ * 这里的 ref 跟着回到默认值，所以故意不写 localStorage ——「换片恢复默认」本身就是需求。
+ */
+const DEFAULT_RATE = 1
+const DEFAULT_ASPECT: Artplayer['aspectRatio'] = 'default'
+
+/**
  * 控制条「选集」的图标：列表造型的 22×22 SVG。
  * 22×22 跟 ArtPlayer 自带图标一致，外层会套 `.art-icon`，尺寸 / 悬停 / 按压缩放都走它自己的样式。
  */
@@ -108,6 +116,8 @@ export interface UseArtPlayerOptions {
   onCache?: () => void
   /** 控制条「投屏」：不传就不挂这颗按钮 */
   onCast?: () => void
+  /** 控制条「截图」：不传就不挂这颗按钮（画中画小窗里没有这颗） */
+  onScreenshot?: () => void
   /** 控制条「画中画」：不传就不挂这颗按钮（画中画小窗自己就不挂） */
   onPip?: () => void
   /**
@@ -181,12 +191,23 @@ export interface ArtPlayerHandle {
   controls: PlayerControlsState
   /** 全屏 HUD 的挂载点（播放器元素内部的一个 div，创建实例时挂上去） */
   hudHost: HTMLElement | null
+  /**
+   * 截图（C-04）：把当前画面按原始分辨率画进 canvas，返回 PNG data URL。
+   * 还没起播（`videoWidth` 为 0）或 canvas 被跨域内容污染时返回 null，交给调用方提示。
+   */
+  capture: () => string | null
+  /**
+   * 播放器元素本身（`.art-video-player`）：截图提示要浮在它里面 ——
+   * 全屏时只有它可见，`.player-stage` 里的兄弟节点（缓存 / 续播 chip）都会被挡掉。
+   */
+  playerHost: HTMLElement | null
 }
 
 /**
  * ArtPlayer + hls.js 的薄封装：
- * 只在拿到第一集地址后创建一次播放器，之后换集走 switchUrl，
- * 播放进度条、倍速、全屏这些状态都留在同一个实例上。
+ * 拿到地址就建播放器，之后换集走 `switchUrl`（同一个实例，进度条 / 全屏这些状态都留着）；
+ * 但「优先缓存」决策、线路切换会先取地址，`playUrl` 中间会空一帧，实例被销毁再重建一次，
+ * 倍速 / 画面比例就是靠下面的 `rateRef` / `aspectRef` 在重建后补回去的（见 C-03）。
  */
 export function useArtPlayer({
   containerRef,
@@ -200,6 +221,7 @@ export function useArtPlayer({
   showEpisodes = true,
   onCache,
   onCast,
+  onScreenshot,
   onPip,
   compact = false,
   startAt,
@@ -216,6 +238,7 @@ export function useArtPlayer({
   const episodesRef = useRef(onEpisodes)
   const cacheRef = useRef(onCache)
   const castRef = useRef(onCast)
+  const screenshotRef = useRef(onScreenshot)
   const pipRef = useRef(onPip)
   const typeRef = useRef(type)
   const showEpisodesRef = useRef(showEpisodes)
@@ -238,6 +261,12 @@ export function useArtPlayer({
    * 创建完那一刻 art.url 永远不等于 m3u8，直接比会把同一集再切一次。
    */
   const appliedRef = useRef<string | null>(null)
+  /**
+   * 本场会话记住的倍速 / 画面比例（C-03）：用户从设置面板、右键菜单调的都写回这里。
+   * 只活在这一次挂载里 —— 换片（`payload.token` 变）时播放页整块重挂载，ref 自动回到默认值。
+   */
+  const rateRef = useRef(DEFAULT_RATE)
+  const aspectRef = useRef<Artplayer['aspectRatio']>(DEFAULT_ASPECT)
   /** 控制条显隐的订阅者：监听表放在实例外面，播放器重建期间订阅不会丢 */
   const controlListenersRef = useRef<Set<() => void>>(new Set())
   const controls = useMemo<PlayerControlsState>(
@@ -265,6 +294,8 @@ export function useArtPlayer({
   )
   /** 全屏 HUD 的挂载点：播放器建好之后才有 */
   const [hudHost, setHudHost] = useState<HTMLElement | null>(null)
+  /** 播放器元素本身：截图提示要 portal 进它里面，全屏时才看得见（见 C-04） */
+  const [playerHost, setPlayerHost] = useState<HTMLElement | null>(null)
   /** 重建计数：重试时 +1，让创建 effect 重跑 */
   const [generation, setGeneration] = useState(0)
   const hasUrl = Boolean(url)
@@ -279,6 +310,7 @@ export function useArtPlayer({
     episodesRef.current = onEpisodes
     cacheRef.current = onCache
     castRef.current = onCast
+    screenshotRef.current = onScreenshot
     pipRef.current = onPip
     typeRef.current = type
     showEpisodesRef.current = showEpisodes
@@ -402,6 +434,39 @@ export function useArtPlayer({
     artRef.current = instance
     appliedRef.current = firstUrl
 
+    /**
+     * 换集 / 切源时这一路播放器经常会被整块重建（缓存决策、线路切换要先取地址，`playUrl`
+     * 中间会空一帧：旧的 `.art-video-player` 整个摘掉再建一个新的），重建后按本场记住的
+     * 倍速 / 画面比例恢复。
+     *
+     * 倍速不能只写 `video.playbackRate`：换源会触发媒体加载算法，规范里那一步会把
+     * `playbackRate` 重置成 `defaultPlaybackRate`（默认 1），所以两个都要写——写
+     * `defaultPlaybackRate` 之后加载完自己就是记住的值。走 video 元素而不是
+     * `art.playbackRate` 也是因为后者每次都会弹「倍速: 1.5x」，换一集闪一下太吵。
+     * 画面比例只能走 `art.aspectRatio`（它按容器尺寸算裁切），同样带一条提示，设完清掉。
+     */
+    if (rateRef.current !== DEFAULT_RATE) {
+      instance.video.defaultPlaybackRate = rateRef.current
+      instance.video.playbackRate = rateRef.current
+      // 兜底：媒体加载结束再补一次（个别流在 canplay 前还会被重置）
+      instance.once('video:canplay', () => {
+        if (artRef.current !== instance) return
+        instance.video.playbackRate = rateRef.current
+      })
+    }
+    if (aspectRef.current !== DEFAULT_ASPECT) {
+      instance.aspectRatio = aspectRef.current
+      instance.notice.show = ''
+    }
+
+    // 设置面板 / 右键菜单改倍速、画面比例都经过这两个 setter，回写本场记忆
+    instance.on('video:ratechange', () => {
+      rateRef.current = instance.video.playbackRate
+    })
+    instance.on('aspectRatio', (ratio) => {
+      aspectRef.current = ratio
+    })
+
     // 控制条显隐：ArtPlayer 用 `art-control-show` 类表示，这里只把变化转发给订阅者
     const notifyControls = (): void => {
       for (const listener of controlListenersRef.current) listener()
@@ -414,6 +479,7 @@ export function useArtPlayer({
     hud.className = 'player-hud'
     instance.template.$player.appendChild(hud)
     setHudHost(hud)
+    setPlayerHost(instance.template.$player)
 
     // 右键菜单：ArtPlayer 会无条件加一条指向官网的版本项，这里摘掉，
     // 只保留倍速 / 画面比例 / 统计信息 / 关闭
@@ -456,6 +522,18 @@ export function useArtPlayer({
         index: 24,
         tooltip: '缓存本集',
         click: () => cacheRef.current?.()
+      }))
+    }
+
+    // 控制条「截图」（C-04）：排在缓存左边，用 ArtPlayer 自带的相机图标（和其他控件同一套墨迹）
+    if (screenshotRef.current) {
+      instance.controls.add((art) => ({
+        name: 'cinebox-shot',
+        html: art.icons.screenshot,
+        position: 'right',
+        index: 23,
+        tooltip: '截图',
+        click: () => screenshotRef.current?.()
       }))
     }
 
@@ -547,6 +625,7 @@ export function useArtPlayer({
       instance.off('control', notifyControls)
       hud.remove()
       setHudHost(null)
+      setPlayerHost(null)
       artRef.current = null
       appliedRef.current = null
       instance.destroy(true)
@@ -653,6 +732,31 @@ export function useArtPlayer({
     return { currentTime: instance.currentTime, duration: instance.duration }
   }, [])
 
+  /**
+   * 截图（C-04）：按视频的原始分辨率画到 canvas 再导出 PNG，不缩放、不带黑边 ——
+   * 画面在播放器里是按 `object-fit: contain` 居中缩放的，直接截窗口会带上上下黑边。
+   * `videoWidth` 为 0 说明还没起播（或流已经断了），这时给不出画面，返回 null。
+   */
+  const capture = useCallback((): string | null => {
+    const video = artRef.current?.video
+    if (!video) return null
+    const width = video.videoWidth
+    const height = video.videoHeight
+    if (!width || !height) return null
+    const canvas = document.createElement('canvas')
+    canvas.width = width
+    canvas.height = height
+    const context = canvas.getContext('2d')
+    if (!context) return null
+    context.drawImage(video, 0, 0, width, height)
+    try {
+      return canvas.toDataURL('image/png')
+    } catch {
+      // 跨域直链（以后支持远程 mp4 时）会把 canvas 污染成 SecurityError，按失败处理
+      return null
+    }
+  }, [])
+
   const pause = useCallback(() => {
     artRef.current?.pause()
   }, [])
@@ -704,6 +808,8 @@ export function useArtPlayer({
     suspend,
     restore,
     controls,
-    hudHost
+    hudHost,
+    capture,
+    playerHost
   }
 }

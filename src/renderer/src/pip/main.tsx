@@ -7,6 +7,8 @@ import {
   readStoredAccent,
   readStoredTheme
 } from '../theme/appearance'
+import { ErrorBoundary } from '../components/ErrorBoundary'
+import { installErrorReporting } from '../utils/report-error'
 import './pip.css'
 
 /**
@@ -26,7 +28,13 @@ async function boot(): Promise<void> {
     // 主进程还没上报过外观：沿用本地存的强调色与配色
   }
   applyPlayerAppearance(findAccent(accentKey), findTheme(themeKey))
-  createRoot(document.getElementById('pip-root')!).render(<PipApp initialAccent={accentKey} />)
+  // 小窗的报错也进主进程日志（E-07）
+  installErrorReporting()
+  createRoot(document.getElementById('pip-root')!).render(
+    <ErrorBoundary>
+      <PipApp initialAccent={accentKey} />
+    </ErrorBoundary>
+  )
 }
 
 void boot()

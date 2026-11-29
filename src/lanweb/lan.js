@@ -15,6 +15,11 @@
   var BACK_TOP_AT = 600
   var APP_TITLE = '映盒影院'
   var HLS_SCRIPT = '/assets/hls.min.js'
+  /**
+   * 访问保护（D-01）：服务端开了 PIN 时，先过登录页再渲染路由。
+   * 不改开关的状态存在内存里 —— 页面一刷新就重新问一次服务端，和 cookie 的实际状态对齐。
+   */
+  var AUTH = { enabled: false, authenticated: true }
 
   var MODE_HINTS = {
     local: '在已收录的片库里检索，秒出结果',
@@ -32,6 +37,8 @@
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"></path><path d="M21 3v6h-6"></path></svg>',
     film: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="M7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4"></path></svg>',
     up: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"></path><path d="m5 12 7-7 7 7"></path></svg>',
+    heart:
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.6l-1-1a5.5 5.5 0 0 0-7.8 7.8l1 1L12 21l7.8-7.6 1-1a5.5 5.5 0 0 0 0-7.8z"></path></svg>',
     wifi: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12.55a11 11 0 0 1 14 0"></path><path d="M8.5 16.1a6 6 0 0 1 7 0"></path><path d="M12 20h.01"></path></svg>'
   }
 
@@ -116,6 +123,18 @@
     } catch (error) {
       return String(number)
     }
+  }
+
+  /** 秒数 -> `mm:ss` / `h:mm:ss`（续播 chip、继续观看卡片的「看到 12:34」） */
+  function clockText(seconds) {
+    var total = Math.max(0, Math.floor(Number(seconds) || 0))
+    var hours = Math.floor(total / 3600)
+    var minutes = Math.floor((total % 3600) / 60)
+    var rest = total % 60
+    var pad = function (value) {
+      return String(value).padStart(2, '0')
+    }
+    return hours > 0 ? hours + ':' + pad(minutes) + ':' + pad(rest) : pad(minutes) + ':' + pad(rest)
   }
 
   function formatDate(value) {
@@ -294,6 +313,7 @@
     if (path === '/search') return { name: 'search', params: params }
     if (path === '/browse') return { name: 'browse', params: params }
     if (path === '/downloads') return { name: 'downloads', params: params }
+    if (path === '/favorites') return { name: 'favorites', params: params }
     var match = /^\/play\/(\d+)$/.exec(path)
     if (match) return { name: 'play', id: Number(match[1]), params: params }
     return { name: 'notfound', params: params }
@@ -309,6 +329,10 @@
   }
 
   function renderRoute() {
+    if (!AUTH.authenticated) {
+      renderLogin()
+      return
+    }
     if (cleanup) {
       try {
         cleanup()
@@ -324,6 +348,7 @@
     else if (route.name === 'search') renderSearch(route, token)
     else if (route.name === 'browse') renderBrowse(route, token)
     else if (route.name === 'downloads') renderDownloads(route, token)
+    else if (route.name === 'favorites') renderFavorites(route, token)
     else if (route.name === 'play') renderPlay(route, token)
     else renderNotFound()
   }
@@ -360,6 +385,13 @@
           return null
         })
         .then(function (data) {
+          // 没登录 / 会话过期：直接回登录页，别让每个调用点各弹一次错
+          if (response.status === 401 && data && data.error === 'UNAUTHORIZED') {
+            requireLogin()
+            var denied = new Error('UNAUTHORIZED')
+            denied.status = 401
+            throw denied
+          }
           if (!response.ok || !data) {
             var error = new Error((data && data.error) || 'HTTP_' + response.status)
             error.status = response.status
@@ -374,6 +406,144 @@
           return data
         })
     })
+  }
+
+  /* ── 访问保护：PIN 登录页（D-01） ── */
+
+  /** 会话失效时从任意请求回到登录页（顺便丢掉在途请求的回调） */
+  function requireLogin() {
+    if (!AUTH.enabled) return
+    AUTH.authenticated = false
+    renderLogin()
+  }
+
+  /** 输入 PIN：4–6 位数字，错了清空重输，连错 5 次由服务端给 429 冷却 */
+  function renderLogin() {
+    if (cleanup) {
+      try {
+        cleanup()
+      } catch (error) {
+        // 清理失败不影响登录页
+      }
+      cleanup = null
+    }
+    renderSeq += 1
+    window.scrollTo(0, 0)
+    document.title = '输入 PIN · ' + APP_TITLE
+    app.className = 'app is-login'
+    app.innerHTML =
+      '<main class="login-page">' +
+      '<form class="login-card" id="login-form" novalidate>' +
+      '<span class="login-brand" aria-hidden="true">' +
+      icon('film') +
+      '</span>' +
+      '<h1 class="login-title">输入 PIN 继续</h1>' +
+      '<p class="login-desc">局域网影院开了访问保护，输入电脑上设置的 4–6 位数字 PIN。</p>' +
+      '<input id="login-pin" class="login-input" type="password" inputmode="numeric" maxlength="6" placeholder="••••••" autocomplete="current-password" aria-label="PIN" />' +
+      '<p class="login-error" id="login-error" role="alert"></p>' +
+      '<button type="submit" class="login-btn" id="login-submit">进入片库</button>' +
+      '<p class="login-tip">PIN 在电脑上的「控制台 › 共享 › 访问保护」里设置或重置。</p>' +
+      '</form>' +
+      '</main>'
+
+    var form = document.getElementById('login-form')
+    var input = document.getElementById('login-pin')
+    var submit = document.getElementById('login-submit')
+    var errorBox = document.getElementById('login-error')
+    var cooldownTimer = null
+    if (!form || !input || !submit || !errorBox) return
+
+    function stopCooldown() {
+      if (cooldownTimer) {
+        window.clearInterval(cooldownTimer)
+        cooldownTimer = null
+      }
+      submit.disabled = false
+      input.disabled = false
+      submit.textContent = '进入片库'
+    }
+
+    function startCooldown(seconds) {
+      var left = seconds
+      if (cooldownTimer) window.clearInterval(cooldownTimer)
+      submit.disabled = true
+      input.disabled = true
+      var tick = function () {
+        if (left <= 0) {
+          stopCooldown()
+          return
+        }
+        submit.textContent = '再等 ' + left + ' 秒'
+        left -= 1
+      }
+      tick()
+      cooldownTimer = window.setInterval(tick, 1000)
+    }
+
+    input.addEventListener('input', function () {
+      var digits = input.value.replace(/\D/g, '').slice(0, 6)
+      if (digits !== input.value) input.value = digits
+      errorBox.textContent = ''
+    })
+
+    form.addEventListener('submit', function (event) {
+      event.preventDefault()
+      var pin = input.value
+      if (!/^\d{4,6}$/.test(pin)) {
+        errorBox.textContent = 'PIN 是 4–6 位数字'
+        input.focus()
+        return
+      }
+      submit.disabled = true
+      submit.textContent = '正在验证…'
+      fetch('/api/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ pin: pin })
+      })
+        .then(function (response) {
+          return response
+            .json()
+            .catch(function () {
+              return null
+            })
+            .then(function (data) {
+              return { ok: response.ok, status: response.status, data: data }
+            })
+        })
+        .then(function (result) {
+          if (result.ok) {
+            AUTH.authenticated = true
+            AUTH.enabled = true
+            app.className = 'app'
+            renderRoute()
+            return
+          }
+          // 服务端已经关掉鉴权（比如电脑上刚点了关闭）：直接进去
+          if (result.data && result.data.error === 'AUTH_DISABLED') {
+            AUTH.authenticated = true
+            AUTH.enabled = false
+            app.className = 'app'
+            renderRoute()
+            return
+          }
+          if (result.status === 429) {
+            errorBox.textContent = '输错次数太多，等一分钟再试'
+            startCooldown(60)
+            return
+          }
+          stopCooldown()
+          errorBox.textContent = 'PIN 不对，再试一次'
+          input.value = ''
+          input.focus()
+        })
+        .catch(function () {
+          stopCooldown()
+          errorBox.textContent = '连不上电脑上的服务，确认它还开着'
+        })
+    })
+
+    input.focus()
   }
 
   /* ── 通用片段 ── */
@@ -407,6 +577,7 @@
       ? '<nav class="topbar-nav" aria-label="浏览">' +
         navLinkHtml('home', '#/', '推荐', current) +
         navLinkHtml('browse', '#/browse', '找片看', current) +
+        navLinkHtml('favorites', '#/favorites', '收藏', current) +
         navLinkHtml('downloads', '#/downloads', '下载', current) +
         '</nav>'
       : ''
@@ -679,6 +850,10 @@
       '<div class="section-head"><h2>找片看</h2><a class="section-link" href="#/browse">全部视频 <span aria-hidden="true">›</span></a></div>' +
       '<div class="type-chips" id="home-types"></div>' +
       '</section>' +
+      '<section class="latest-section" id="recent-section" aria-labelledby="recent-title" hidden>' +
+      '<div class="section-head"><h2 id="recent-title">继续观看</h2><span class="section-meta" id="recent-meta"></span></div>' +
+      '<div class="card-grid" id="recent-grid"></div>' +
+      '</section>' +
       '<section class="latest-section" aria-labelledby="latest-title">' +
       '<div class="section-head"><h2 id="latest-title">最近收录</h2><span class="section-meta" id="latest-meta">正在读取片库…</span></div>' +
       '<div class="card-grid" id="latest-grid">' +
@@ -690,6 +865,7 @@
     bindSearch({ mode: mode })
     bindHistory()
     loadHomeTypes(token)
+    loadRecentRail(token)
 
     var grid = document.getElementById('latest-grid')
     var meta = document.getElementById('latest-meta')
@@ -721,12 +897,20 @@
       .catch(function (error) {
         if (token !== renderSeq) return
         grid.innerHTML = ''
+        // 断网时（装机后从主屏幕打开、家里 Wi-Fi 没连上）给一句能看懂的提示，而不是「读取片库失败」：
+        // 浏览器报 navigator.onLine=false 是最直接的信号；拿不到时再看错误码 ——
+        // 网络层失败（fetch 直接 reject）没有 status，service worker 的离线兜底给的是 504
+        var offline =
+          (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+          (error && (error.status === undefined || error.status === 504))
         grid.insertAdjacentHTML(
           'afterend',
           stateBoxHtml({
             icon: 'film',
-            title: '读取片库失败',
-            desc: errorText(error, '请稍后重试'),
+            title: offline ? '连不上电脑上的服务' : '读取片库失败',
+            desc: offline
+              ? '手机现在没联网，或者电脑上的局域网服务没在运行。连回同一个 Wi-Fi 后点「重新加载」。'
+              : errorText(error, '请稍后重试'),
             action: { id: 'reload-home', label: '重新加载' }
           })
         )
@@ -734,6 +918,68 @@
         if (button) button.addEventListener('click', renderRoute)
         if (meta) meta.textContent = ''
       })
+  }
+
+  /**
+   * 首页「继续观看」（D-03）：桌面端的观看进度和网页端共用一份，手机看到一半的片子
+   * 回到首页就在第一条；点卡片直接进播放页，播放页会自己接着上次的位置。
+   */
+  function loadRecentRail(token) {
+    var section = document.getElementById('recent-section')
+    var grid = document.getElementById('recent-grid')
+    var meta = document.getElementById('recent-meta')
+    if (!section || !grid) return
+    getJson('/api/recent', { limit: 12 })
+      .then(function (data) {
+        if (token !== renderSeq) return
+        var items = Array.isArray(data.items) ? data.items : []
+        if (items.length === 0) return
+        grid.innerHTML = items.map(recentCardHtml).join('')
+        bindCoverImages(
+          grid,
+          items.map(function (entry) {
+            return entry.video
+          })
+        )
+        if (meta) meta.textContent = formatCount(items.length) + ' 部没看完'
+        section.hidden = false
+      })
+      .catch(function () {
+        // 进度读不到就整块不渲染，不影响首页其它内容
+      })
+  }
+
+  /** 「继续观看」的卡片：海报卡加一条进度和「看到 mm:ss」 */
+  function recentCardHtml(entry) {
+    var video = entry.video
+    var percent =
+      entry.duration > 0 ? Math.min(99, Math.max(1, Math.round((entry.position / entry.duration) * 100))) : 0
+    return (
+      '<a class="poster-card is-recent" href="#/play/' +
+      video.id +
+      '?resume=1" aria-label="' +
+      esc(video.name) +
+      '">' +
+      coverHtml(video) +
+      '<span class="poster-progress" aria-hidden="true"><i style="width:' +
+      percent +
+      '%"></i></span>' +
+      '<span class="poster-name">' +
+      esc(video.name) +
+      '</span><span class="poster-meta">' +
+      esc(recentMetaText(entry)) +
+      '</span></a>'
+    )
+  }
+
+  function recentMetaText(entry) {
+    var parts = []
+    if (entry.episodeName) parts.push(entry.episodeName)
+    parts.push('看到 ' + clockText(entry.position))
+    if (entry.duration > entry.position) {
+      parts.push('剩 ' + clockText(Math.max(0, entry.duration - entry.position)))
+    }
+    return parts.join(' · ')
   }
 
   /** 首页的「找片看」快捷入口：分类读取失败就整块不出现，不影响其它内容 */
@@ -1570,6 +1816,63 @@
     return stateBoxHtml({ icon: 'film', title: title, desc: desc, action: action })
   }
 
+  /**
+   * 我的收藏（D-03）：和桌面端收藏页是同一张表 —— 手机上点的心形，电脑上打开就在；
+   * 反过来也一样。已删除 / 隐藏 / 18+ 的收藏由主进程按展示端口径过滤掉。
+   */
+  function renderFavorites(route, token) {
+    document.title = '我的收藏 · ' + APP_TITLE
+    app.innerHTML =
+      topbarHtml({ nav: 'favorites' }) +
+      '<main class="page page-favorites">' +
+      '<section class="favorites-hero"><p class="eyebrow">两端一致</p><h1>我的收藏</h1>' +
+      '<p class="hero-desc">在电脑上或手机上收藏的片子都在这儿；点开直接播，进度也会接着上次。</p>' +
+      '<p class="favorites-meta" id="favorites-meta">正在读取收藏…</p></section>' +
+      '<div id="favorites-body"><div class="state-box"><span class="spinner"></span><p>正在读取收藏…</p></div></div>' +
+      '</main>'
+
+    var body = document.getElementById('favorites-body')
+    var meta = document.getElementById('favorites-meta')
+    if (!body) return
+
+    getJson('/api/favorites')
+      .then(function (data) {
+        if (token !== renderSeq) return
+        var items = Array.isArray(data.items) ? data.items : []
+        if (items.length === 0) {
+          body.innerHTML = stateBoxHtml({
+            icon: 'film',
+            title: '还没有收藏',
+            desc: '在播放页点一下心形，手机和电脑上都会记着。',
+            action: { id: 'favorites-home', label: '去首页看看' }
+          })
+          var homeButton = document.getElementById('favorites-home')
+          if (homeButton) {
+            homeButton.addEventListener('click', function () {
+              navigate('/')
+            })
+          }
+          if (meta) meta.textContent = '共 0 部'
+          return
+        }
+        body.innerHTML = '<div class="card-grid">' + items.map(posterCardHtml).join('') + '</div>'
+        bindCoverImages(body, items)
+        if (meta) meta.textContent = '共 ' + formatCount(items.length) + ' 部'
+      })
+      .catch(function (error) {
+        if (token !== renderSeq) return
+        body.innerHTML = stateBoxHtml({
+          icon: 'film',
+          title: '读取收藏失败',
+          desc: errorText(error, '请稍后重试'),
+          action: { id: 'favorites-reload', label: '重新加载' }
+        })
+        var reload = document.getElementById('favorites-reload')
+        if (reload) reload.addEventListener('click', renderRoute)
+        if (meta) meta.textContent = ''
+      })
+  }
+
   function renderDownloads(route, token) {
     document.title = '下载中心 · ' + APP_TITLE
     var rawVideo = route.params.get('video')
@@ -1721,10 +2024,19 @@
       .catch(function () {
         return []
       })
-    Promise.all([detail, cached]).then(function (results) {
+    // 续播位置（D-03）：和桌面端共用一份观看记录，读不到就当作从头播
+    var saved = getJson('/api/progress', { video: route.id })
+      .then(function (data) {
+        return data && data.progress ? data : null
+      })
+      .catch(function () {
+        return null
+      })
+    Promise.all([detail, cached, saved]).then(function (results) {
       if (token !== renderSeq) return
       var video = results[0]
       var items = results[1]
+      var progressInfo = results[2]
       if (!video && items.length === 0) {
         app.innerHTML =
           topbarHtml({ back: true }) +
@@ -1761,18 +2073,29 @@
           sources: []
         }
       }
-      renderPlayDetail(route, video, items)
+      renderPlayDetail(route, video, items, progressInfo)
     })
   }
 
-  function renderPlayDetail(route, video, cachedItems) {
+  function renderPlayDetail(route, video, cachedItems, progressInfo) {
     var lines = []
     ;(video.sources || []).forEach(function (source) {
       ;(source.lines || []).forEach(function (line, lineIndex) {
-        // 网页播放器只认 m3u8：mp4 / flv / 分享页这类直链直接不显示
-        var episodes = (line.episodes || []).filter(function (episode) {
-          return safeUrl(episode.url) && isHls(episode.url)
-        })
+        // 网页播放器只认 m3u8：mp4 / flv / 分享页这类直链直接不显示。
+        // 先记下采集里的原始集下标再过滤 —— 续播按这个下标对齐桌面端的进度记录。
+        var episodes = (line.episodes || [])
+          .map(function (episode, epIndex) {
+            return {
+              name: episode.name,
+              url: episode.url,
+              episodeIndex: epIndex,
+              sourceId: Number(source.id) || 0,
+              lineIndex: lineIndex
+            }
+          })
+          .filter(function (episode) {
+            return safeUrl(episode.url) && isHls(episode.url)
+          })
         if (episodes.length === 0) return
         lines.push({
           key: String(source.id) + '-' + lineIndex,
@@ -1801,7 +2124,10 @@
           name: item.episodeName || '正片',
           url: item.playUrl,
           local: true,
-          recordId: item.id
+          recordId: item.id,
+          episodeIndex: typeof item.episodeIndex === 'number' ? item.episodeIndex : 0,
+          sourceId: typeof item.sourceId === 'number' ? item.sourceId : 0,
+          lineIndex: typeof item.lineIndex === 'number' ? item.lineIndex : 0
         }
       })
     if (cachedEpisodes.length > 0) {
@@ -1863,6 +2189,38 @@
     // 同一集可能来自不同线路，按记录 id 定位比按集号可靠
     var cachedPosition = cacheIndex(line)
     if (cachedPosition >= 0) index = cachedPosition
+    /**
+     * 续播（D-03）：桌面端「打开视频时自动续播」打开时，普通入口也接着上次；
+     * 关掉时只有「继续观看」入口（带 ?resume=1）才跳。用户在地址里明确指定了集数就不抢。
+     */
+    var fromRail = route.params.get('resume') === '1'
+    var resumeAt = 0
+    if (
+      progressInfo &&
+      progressInfo.progress &&
+      (progressInfo.autoResume === true || fromRail) &&
+      requestedEpRaw === null &&
+      !requestedCache
+    ) {
+      var saved = progressInfo.progress
+      var savedLine = lines.find(function (item) {
+        return (
+          !item.local &&
+          Number(item.key.split('-')[0]) === Number(saved.sourceId) &&
+          Number(item.key.split('-')[1]) === Number(saved.lineIndex)
+        )
+      })
+      if (savedLine) {
+        var position = savedLine.episodes.findIndex(function (episode) {
+          return episode.episodeIndex === saved.episodeIndex
+        })
+        if (position >= 0) {
+          line = savedLine
+          index = position
+          resumeAt = Number(saved.position) || 0
+        }
+      }
+    }
     var autoNext = readAutoNext()
     var poster = imageUrl(picOf(video))
     var intro = String(video.intro || '')
@@ -1905,9 +2263,15 @@
       esc(video.name) +
       '</h1><p class="play-sub" id="play-sub">' +
       esc(metaParts.join(' · ')) +
-      '</p></div><div class="play-actions"><button type="button" class="ghost-btn" id="reload-btn">' +
+      '</p></div><div class="play-actions">' +
+      '<button type="button" class="ghost-btn heart-btn" id="fav-btn" aria-pressed="false">' +
+      icon('heart') +
+      ' <span id="fav-label">收藏</span></button>' +
+      '<button type="button" class="ghost-btn" id="reload-btn">' +
       icon('refresh') +
       ' 刷新</button></div></div>' +
+      '<div class="play-resume" id="resume-chip" hidden><span id="resume-text"></span>' +
+      '<button type="button" id="resume-restart">从头播放</button></div>' +
       (intro
         ? '<div class="play-intro"><h2>简介</h2><p class="intro-text' +
           (intro.length > 120 ? ' is-clamped' : '') +
@@ -2134,8 +2498,114 @@
       })
     }
 
+    /* ── 续播 / 进度上报（D-03）：写进和桌面端同一份观看记录 ── */
+
+    var resumeChip = document.getElementById('resume-chip')
+    var resumeText = document.getElementById('resume-text')
+    var pendingStart = resumeAt
+
+    var hideResumeChip = function () {
+      if (resumeChip) resumeChip.hidden = true
+    }
+
+    /** 这一集当前的对齐信息：sourceId / lineIndex / 原始集下标都要和桌面端一致 */
+    var currentProgress = function () {
+      var episode = line.episodes[index]
+      if (!episode) return null
+      var duration = Number.isFinite(videoEl.duration) ? videoEl.duration : 0
+      var position = Number.isFinite(videoEl.currentTime) ? videoEl.currentTime : 0
+      return {
+        videoId: video.id,
+        sourceId: line.local ? Number(episode.sourceId) || 0 : Number(line.key.split('-')[0]) || 0,
+        lineIndex: line.local
+          ? Number(episode.lineIndex) || 0
+          : Number(line.key.split('-')[1]) || 0,
+        episodeIndex:
+          typeof episode.episodeIndex === 'number' ? episode.episodeIndex : index,
+        episodeName: episode.name || '',
+        position: position,
+        duration: duration
+      }
+    }
+
+    /**
+     * 上报一次进度。`final` 时用 keepalive / sendBeacon —— 关页面那一瞬间普通 fetch 会被掐掉。
+     * 没读到时长（还没起播）就不写，免得把进度冲成 0。
+     */
+    var reportProgress = function (options) {
+      var payload = currentProgress()
+      if (!payload) return
+      var finished = options && options.finished === true
+      if (options && options.reset === true) payload.reset = true
+      if (finished) payload.finished = true
+      if (!payload.duration && !finished) return
+      if (finished) payload.position = payload.duration
+      var body = JSON.stringify(payload)
+      var final = options && options.final === true
+      try {
+        if (final && navigator.sendBeacon) {
+          navigator.sendBeacon('/api/progress', new Blob([body], { type: 'application/json' }))
+          return
+        }
+      } catch (error) {
+        // sendBeacon 不可用就退回 fetch
+      }
+      fetch('/api/progress', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: body,
+        keepalive: final === true
+      }).catch(function () {
+        // 离线 / 服务停了：进度丢了就丢了，不打扰用户
+      })
+    }
+
+    var reportTimer = window.setInterval(function () {
+      if (!videoEl.paused && !videoEl.ended) reportProgress()
+    }, 10000)
+
+    videoEl.addEventListener('pause', function () {
+      if (videoEl.ended) return
+      reportProgress()
+    })
+    // pagehide 是 window / document 上的事件，挂在 video 上收不到
+    window.addEventListener('pagehide', function () {
+      reportProgress({ final: true })
+    })
+
+    if (resumeChip && resumeText) {
+      if (resumeAt > 5) {
+        resumeText.textContent = '已从 ' + clockText(resumeAt) + ' 继续播放'
+      }
+      var restart = document.getElementById('resume-restart')
+      if (restart) {
+        restart.addEventListener('click', function () {
+          pendingStart = 0
+          try {
+            videoEl.currentTime = 0
+          } catch (error) {
+            // 忽略
+          }
+          hideResumeChip()
+          reportProgress({ reset: true })
+        })
+      }
+    }
+
     videoEl.addEventListener('loadedmetadata', function () {
       showSpinner(false)
+      if (pendingStart > 5 && (!videoEl.duration || pendingStart < videoEl.duration - 10)) {
+        try {
+          videoEl.currentTime = pendingStart
+          if (resumeChip && resumeText) {
+            resumeText.textContent = '已从 ' + clockText(pendingStart) + ' 继续播放'
+            resumeChip.hidden = false
+          }
+        } catch (error) {
+          // 个别流不让 seek：当从头播
+        }
+      }
+      pendingStart = 0
     })
     videoEl.addEventListener('playing', function () {
       hideError()
@@ -2149,6 +2619,7 @@
       showError('视频加载失败，可能是线路失效或网络异常。')
     })
     videoEl.addEventListener('ended', function () {
+      reportProgress({ finished: true })
       if (!autoNext || index + 1 >= line.episodes.length) return
       index += 1
       paintEpisodes()
@@ -2156,6 +2627,53 @@
       failureCount = 0
       loadEpisode(true)
     })
+
+    /* ── 收藏：和桌面端收藏页同一张表 ── */
+
+    var favButton = document.getElementById('fav-btn')
+    var favLabel = document.getElementById('fav-label')
+    if (favButton && favLabel) {
+      var setFavorited = function (favorited) {
+        favButton.classList.toggle('is-on', favorited)
+        favButton.setAttribute('aria-pressed', favorited ? 'true' : 'false')
+        favButton.setAttribute('title', favorited ? '取消收藏' : '添加到我的收藏')
+        favLabel.textContent = favorited ? '已收藏' : '收藏'
+      }
+      getJson('/api/favorites', { video: video.id })
+        .then(function (data) {
+          setFavorited(data.favorited === true)
+        })
+        .catch(function () {
+          // 读不到就按未收藏显示，点了再试
+        })
+      favButton.addEventListener('click', function () {
+        favButton.disabled = true
+        fetch('/api/favorites', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ videoId: video.id })
+        })
+          .then(function (response) {
+            return response.json().catch(function () {
+              return null
+            })
+          })
+          .then(function (data) {
+            if (!data || data.ok !== true) {
+              showToast('收藏失败，稍后再试')
+              return
+            }
+            setFavorited(data.favorited === true)
+            showToast(data.favorited ? '已加入我的收藏' : '已取消收藏')
+          })
+          .catch(function () {
+            showToast('收藏失败，检查一下网络')
+          })
+          .then(function () {
+            favButton.disabled = false
+          })
+      })
+    }
 
     lineList.addEventListener('click', function (event) {
       var button = closestFrom(event, 'button[data-line]')
@@ -2221,6 +2739,9 @@
 
     setCleanup(function () {
       loadToken += 1
+      window.clearInterval(reportTimer)
+      // 离开播放页 / 换路由：把最后位置补报一次，桌面端「继续观看」才停在离开的地方
+      reportProgress({ final: true })
       if (hls) {
         try {
           hls.destroy()
@@ -2264,6 +2785,45 @@
     }
   }
 
+  /**
+   * 启动：先问服务端「要不要 PIN / 我登了没有」，再渲染当前路由 ——
+   * 先渲染首页再跳登录页会闪一屏片库，也能看到不该看到的封面。
+   */
+  function boot() {
+    registerServiceWorker()
+    getJson('/api/auth')
+      .then(function (data) {
+        AUTH.enabled = data.authEnabled === true
+        AUTH.authenticated = data.authenticated === true
+        app.className = 'app'
+        renderRoute()
+      })
+      .catch(function () {
+        // /api/auth 自己挂了（服务刚重启 / 网络断了）：按不鉴权处理，让页面显示自己的错误态
+        renderRoute()
+      })
+  }
+
+  /**
+   * PWA（D-02）：注册最小 service worker。
+   * 浏览器只在「安全上下文」里允许注册 —— https、localhost / 127.0.0.1 才算；
+   * 局域网里直接 http://192.168.x.x:8090 访问时注册会直接失败，这里先判掉，
+   * 免得每台手机的 console 里都多一条报错（iOS 的主屏幕体验不依赖 SW，仍然可用）。
+   */
+  function registerServiceWorker() {
+    if (!('serviceWorker' in navigator)) return
+    var host = window.location.hostname
+    var secure =
+      window.location.protocol === 'https:' ||
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '[::1]'
+    if (!secure) return
+    navigator.serviceWorker.register('/sw.js').catch(function () {
+      // 注册失败不影响正常使用，只是没有离线壳
+    })
+  }
+
   window.addEventListener('hashchange', renderRoute)
-  renderRoute()
+  boot()
 })()
