@@ -15,6 +15,12 @@
   background: var(--bg);
 }
 
+/* 返回按钮单独一行，但 width 只到按钮本身：
+   列布局的 align-items 默认 stretch，会被拉成整行宽（整条都能点） */
+.favorites-head > .settings-back {
+  align-self: flex-start;
+}
+
 .favorites-title-row {
   display: flex;
   gap: 12px;
@@ -41,10 +47,6 @@
 .favorites-count {
   color: var(--text-muted);
   font-size: 12.5px;
-}
-
-.favorites-playall {
-  margin-left: auto;
 }
 
 .favorites-state {

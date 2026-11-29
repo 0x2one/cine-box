@@ -7,6 +7,7 @@ import {
   CompressOutlined,
   FireOutlined,
   HeartOutlined,
+  HistoryOutlined,
   MinusOutlined,
   SearchOutlined,
   SettingOutlined
@@ -23,7 +24,7 @@ interface TitleBarProps {
 }
 
 /**
- * 自绘窗口操作栏：左侧 Logo + 标题，右侧 下载 / 控制台 / 设置 / 最小化 / 最大化 / 关闭。
+ * 自绘窗口操作栏：左侧 Logo + 标题，右侧 收藏 / 历史 / 下载 / 控制台 / 设置 / 最小化 / 最大化 / 关闭。
  * 「关于」不再放在操作栏，由设置页的「关于」分区承载。
  * macOS 保留原生红绿灯，因此不再重复绘制窗口按钮。
  */
@@ -164,6 +165,17 @@ function TitleBar({ view, onNavigate }: TitleBarProps): React.JSX.Element {
           aria-current={view === 'favorites' ? 'page' : undefined}
         >
           <HeartOutlined />
+        </button>
+
+        <button
+          type="button"
+          className={`titlebar-action${view === 'history' ? ' is-active' : ''}`}
+          onClick={() => onNavigate('history')}
+          title="历史记录"
+          aria-label="历史记录"
+          aria-current={view === 'history' ? 'page' : undefined}
+        >
+          <HistoryOutlined />
         </button>
 
         <button

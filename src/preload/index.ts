@@ -63,6 +63,12 @@ const api = {
     /** 最近在看（未看完）的，每个视频只留最后一集 */
     recent: (options?: { limit?: number }): Promise<WatchRecentResult> =>
       ipcRenderer.invoke('watch:recent', options),
+    /** 播放历史：每个视频最近一集（含已看完），按视频分页；categoryId 传本地一级分类 */
+    history: (options?: {
+      limit?: number
+      offset?: number
+      categoryId?: string
+    }): Promise<WatchHistoryResult> => ipcRenderer.invoke('watch:history', options),
     /** 某个视频所有集的进度：剧集面板画进度条 */
     forVideo: (videoId: number): Promise<WatchForVideoResult> =>
       ipcRenderer.invoke('watch:forVideo', videoId),

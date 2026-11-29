@@ -1,12 +1,9 @@
 import { useCallback, useEffect, useState } from 'react'
-import { ArrowLeftOutlined, HeartOutlined, PlayCircleOutlined } from '@ant-design/icons'
+import { ArrowLeftOutlined, HeartOutlined } from '@ant-design/icons'
 import { Button, Spin } from 'antd'
 import VideoCard from '../components/VideoCard'
 import '../assets/browse.css'
 import '../assets/favorites.css'
-
-/** 连播一次最多带 50 部：再多队列面板也不好用 */
-const QUEUE_LIMIT = 50
 
 /**
  * 收藏页（A-06）：按收藏时间倒序，卡片复用 `VideoCard`，
@@ -82,30 +79,12 @@ function Favorites({ onBack }: { onBack: () => void }): React.JSX.Element {
       })
   }
 
-  /** 连播：把可用收藏按当前顺序带成一个队列，从第一部开始 */
-  const playAll = (): void => {
-    const playable = (items ?? [])
-      .filter((entry) => entry.available && entry.item)
-      .slice(0, QUEUE_LIMIT)
-    if (playable.length === 0) return
-    const queue: PlayerQueueItem[] = playable.map((entry) => ({
-      videoId: entry.item?.id ?? entry.videoId,
-      title: entry.item?.name || entry.name
-    }))
-    void window.api.player.open({
-      videoId: queue[0].videoId,
-      title: queue[0].title,
-      queue,
-      queueIndex: 0
-    })
-  }
-
-  const playableCount = (items ?? []).filter((entry) => entry.available).length
   const loading = items === null
 
   return (
     <div className="page-inner page-inner--rail favorites-page">
       <div className="favorites-head">
+        {/* 返回单独一行，但只占按钮宽度（列布局默认 stretch 会把它拉满整行） */}
         <button type="button" className="settings-back" onClick={onBack}>
           <ArrowLeftOutlined />
           <span>返回</span>
@@ -117,17 +96,6 @@ function Favorites({ onBack }: { onBack: () => void }): React.JSX.Element {
           </h1>
           {items && items.length > 0 && (
             <span className="favorites-count">共 {items.length} 部</span>
-          )}
-          {playableCount > 1 && (
-            <Button
-              type="primary"
-              size="small"
-              icon={<PlayCircleOutlined />}
-              className="favorites-playall"
-              onClick={playAll}
-            >
-              连播全部
-            </Button>
           )}
         </div>
       </div>

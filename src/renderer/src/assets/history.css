@@ -1,0 +1,326 @@
+/* 历史记录页：和收藏页同一套骨架（返回 + 粘性标题 + 空状态），
+   列表行是「封面在左、正文在右」的紧凑排法（和搜索结果行同一视觉语言） */
+
+.history-page {
+  padding-bottom: 44px;
+}
+
+/* 返回按钮单独一行、宽度只到按钮本身；标题行下面是分类 tab */
+.history-head {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 4px 0 14px;
+  background: var(--bg);
+}
+
+/* 列布局里 align-items 默认 stretch，返回按钮会被拉成整行宽（整条都能点） */
+.history-head > .settings-back {
+  align-self: flex-start;
+}
+
+.history-head-row {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+
+.history-heading {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+  margin: 0;
+  color: var(--text);
+  font-family: var(--font-display);
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.history-heading .anticon {
+  color: var(--accent);
+  font-size: 19px;
+}
+
+.history-count {
+  color: var(--text-muted);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.history-clear {
+  margin-left: auto;
+}
+
+/* 分类筛选 tab：沿用列表页的胶囊样式，只收一点上下间距 */
+.history-tabs {
+  padding-top: 0;
+  padding-bottom: 2px;
+}
+
+.history-state {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  align-items: center;
+  justify-content: center;
+  min-height: 42vh;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.history-state-title {
+  margin: 0;
+  color: var(--text);
+  font-size: 15px;
+}
+
+.history-state-desc {
+  margin: 0;
+  font-size: 12.5px;
+}
+
+/* 按天分组：今天 / 昨天 / 更早，组与组之间留一段距离 */
+.history-group {
+  margin-top: 4px;
+}
+
+.history-group + .history-group {
+  margin-top: 20px;
+}
+
+.history-group-title {
+  margin: 0;
+  padding: 8px 2px 4px;
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.history-list {
+  display: flex;
+  flex-direction: column;
+}
+
+/* 一行一条：封面 / 片名与进度 / 右侧两个动作，行与行之间只用一条细线分隔 */
+.history-row {
+  display: flex;
+  gap: 18px;
+  align-items: center;
+  padding: 16px 2px;
+}
+
+.history-row + .history-row {
+  border-top: 1px solid var(--border);
+}
+
+.history-cover {
+  position: relative;
+  flex: 0 0 auto;
+  width: 84px;
+  height: 112px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-muted);
+}
+
+/* 封面同样走 HomePicture：失败自动换源，裁剪框仍按 0/0/1/1 铺满 */
+.history-cover .home-picture img {
+  transition: transform 0.4s cubic-bezier(0.2, 0.7, 0.25, 1);
+}
+
+.history-row:hover .history-cover .home-picture img {
+  transform: scale(1.04);
+}
+
+/* 整张封面可点，和首页卡片一样用一层透明按钮 */
+.history-cover-open {
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  padding: 0;
+  border: 0;
+  border-radius: inherit;
+  background: none;
+  cursor: pointer;
+}
+
+.history-cover-open:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.history-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.history-title-row {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 10px;
+}
+
+.history-name {
+  min-width: 0;
+  overflow: hidden;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.15s ease;
+}
+
+.history-row:hover .history-name {
+  color: var(--accent);
+}
+
+/* 视频类型那一行：分类 · 类型 · 备注（和播放页简介标题下面那行同源） */
+.history-kind {
+  overflow: hidden;
+  margin: 6px 0 0;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 集数 · 剩余 / 已看完 · 最后观看时间（年月日 + 时分） */
+.history-meta {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 7px;
+  overflow: hidden;
+  margin: 4px 0 0;
+  color: var(--text-faint);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.history-episode {
+  overflow: hidden;
+  max-width: 240px;
+  color: var(--text-muted);
+  text-overflow: ellipsis;
+}
+
+.history-dot {
+  flex: 0 0 auto;
+  width: 2px;
+  height: 2px;
+  border-radius: 50%;
+  background: var(--border-strong);
+}
+
+.history-finished {
+  color: var(--text-faint);
+}
+
+.history-time {
+  flex: 0 0 auto;
+}
+
+/* 一行简介：超长省略，完整内容看 title */
+.history-intro {
+  overflow: hidden;
+  margin: 4px 0 0;
+  color: var(--text-faint);
+  font-size: 11.5px;
+  line-height: 1.6;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.history-progress {
+  width: min(420px, 70%);
+  height: 3px;
+  margin-top: 8px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--surface-muted);
+}
+
+.history-progress i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+}
+
+.history-actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 8px;
+  align-items: center;
+}
+
+/* 行尾两个动作：文字胶囊按钮（继续观看 / 重看、移除）。
+   图标按钮在行尾太轻、认不出是播放还是移除，所以保留文案 */
+.history-actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.history-play,
+.history-remove {
+  padding: 4px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  font-family: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    color 0.15s ease,
+    background-color 0.15s ease;
+}
+
+.history-play:focus-visible,
+.history-remove:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.history-play {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  color: var(--accent);
+}
+
+.history-play:hover {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.history-remove {
+  color: var(--text-muted);
+}
+
+.history-remove:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.history-more {
+  display: flex;
+  justify-content: center;
+  padding: 20px 0 4px;
+}

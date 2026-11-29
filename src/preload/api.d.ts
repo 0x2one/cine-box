@@ -1941,7 +1941,7 @@ interface WatchClearInput {
   all?: boolean
 }
 
-/** 首页「继续观看」的一条 */
+/** 首页「继续观看」/ 历史记录页的一条：每个视频只留最近一集 */
 interface WatchRecentEntry {
   videoKey: string
   videoId: number
@@ -1949,6 +1949,14 @@ interface WatchRecentEntry {
   pic: string
   picCandidates: string[]
   note: string
+  /** 一行简介（历史记录页只显示一行） */
+  intro: string
+  /** 缓存里的在线分类名（如「动漫」） */
+  categoryName: string
+  /** 采集到的类型（如「国产动漫」） */
+  vodClass: string
+  /** 最后更新时间（如「2026-11-28」） */
+  latestTime: string
   sourceId: number
   lineIndex: number
   episodeIndex: number
@@ -1957,12 +1965,21 @@ interface WatchRecentEntry {
   duration: number
   /** 0–100 */
   percent: number
+  /** 这一集有没有播完（历史记录页显示「已看完」） */
+  finished: boolean
   updatedAt: string
 }
 
 interface WatchRecentResult {
   ok: boolean
   items: WatchRecentEntry[]
+}
+
+interface WatchHistoryResult {
+  ok: boolean
+  items: WatchRecentEntry[]
+  /** 历史里一共涉及多少部片（按视频去重） */
+  total: number
 }
 
 interface WatchForVideoResult {
@@ -1981,6 +1998,12 @@ interface WatchApi {
   /** 关窗最后一下：不等返回 */
   report: (input: WatchProgressInput) => void
   recent: (options?: { limit?: number }) => Promise<WatchRecentResult>
+  /** 播放历史：每个视频最近一集（含已看完），按视频分页；categoryId 传本地一级分类 */
+  history: (options?: {
+    limit?: number
+    offset?: number
+    categoryId?: string
+  }) => Promise<WatchHistoryResult>
   forVideo: (videoId: number) => Promise<WatchForVideoResult>
   latest: (videoId: number) => Promise<WatchLatestResult>
   clear: (input: WatchClearInput) => Promise<{ ok: boolean; removed: number }>
@@ -1997,13 +2020,12 @@ interface FavoriteRow {
   lastUpdateAt: string
 }
 
-/** 收藏页的一条：视频失效时 available 为 false，仍用 name 快照显示占位 */
+/** 收藏页的一条：视频失效时没有 item，仍用 name 快照显示占位 */
 interface FavoriteEntry extends FavoriteRow {
   /** 当前详情里的集数（「更新至 N 集」角标） */
   episodeCount: number
   /** 有没看完的观看进度（卡片按钮显示「继续观看」） */
   hasProgress: boolean
-  available: boolean
   item?: VideoListItem
 }
 

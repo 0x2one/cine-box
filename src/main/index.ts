@@ -25,6 +25,7 @@ import { createFavoriteStore } from './favorite-store'
 import { createNotificationService } from './notifications'
 import {
   createWatchStore,
+  WATCH_MAX_ROWS,
   type WatchClearInput,
   type WatchProgressInput,
   type WatchProgressRow
@@ -613,7 +614,7 @@ function saveWatchProgress(input: WatchProgressInput): {
   return watchStore.save(input ?? ({} as WatchProgressInput))
 }
 
-/** 展示端「继续观看」的一条：进度 + 当前缓存里的视频信息 */
+/** 展示端「继续观看」/「播放历史」的一条：进度 + 当前缓存里的视频信息 */
 interface WatchRecentEntry {
   videoKey: string
   videoId: number
@@ -621,6 +622,14 @@ interface WatchRecentEntry {
   pic: string
   picCandidates: string[]
   note: string
+  /** 一行简介（历史记录页显示一行，超出省略） */
+  intro: string
+  /** 缓存里的在线分类名（如「动漫」） */
+  categoryName: string
+  /** 采集到的类型（如「国产动漫」） */
+  vodClass: string
+  /** 最后更新时间（如「2026-11-28」，历史页拼在类型行里） */
+  latestTime: string
   sourceId: number
   lineIndex: number
   episodeIndex: number
@@ -629,24 +638,24 @@ interface WatchRecentEntry {
   duration: number
   /** 0–100，播放页卡片底部进度条用 */
   percent: number
+  /** 这一集有没有播完（历史记录页显示「已看完」） */
+  finished: boolean
   updatedAt: string
 }
 
 /**
- * 最近观看：每个视频只留最后一集，按更新时间倒序。
- * 缓存 id 变了（清库重建 / 换版本）就按 `name_key` 反查新 id 并回填，
- * 查不到的条目直接不出现（整块没有数据时展示端也不渲染）。
+ * 最近观看 / 播放历史：每行是一条进度，这里解析成展示端条目。
+ *
+ * 缓存 id 只用于加速，必须先核对 `name_key`：清库重建后 id 会从头分配，
+ * 老 id 可能已经指向另一部片，直接拿来用会把进度挂到不相干的视频上。
+ * 对不上的按 `name_key` 找回新 id 并回填；回填后仍对不上、或视频已被删 / 隐藏的，宁可少一条也不显示。
  */
-function readWatchRecent(limit: number): { ok: boolean; items: WatchRecentEntry[] } {
-  if (!videoCacheReady) return { ok: true, items: [] }
-  const rows = watchStore.recent(limit)
-  if (rows.length === 0) return { ok: true, items: [] }
-  /** 同一部剧可能有多集都有进度，只留最近看的那一集 */
+function resolveWatchEntries(rows: WatchProgressRow[]): WatchRecentEntry[] {
+  if (rows.length === 0) return []
+  /** 同一部剧可能有多集都有进度（继续观看按视频去重后一般只剩一集，这里再兜一层） */
   const byKey = new Map<string, WatchProgressRow>()
   for (const row of rows) if (!byKey.has(row.videoKey)) byKey.set(row.videoKey, row)
   let picks = [...byKey.values()]
-  // video_id 只用于加速，必须先核对 name_key：清库重建后 id 会从头分配，
-  // 老 id 可能已经指向另一部片，直接拿来用会把进度 / 收藏挂到不相干的视频上
   const identity = videoStore.listVideoNameKeys(picks.map((row) => row.videoId))
   const items = new Map(
     videoStore.listVideosByIds(picks.map((row) => row.videoId)).map((item) => [item.id, item])
@@ -688,6 +697,10 @@ function readWatchRecent(limit: number): { ok: boolean; items: WatchRecentEntry[
       pic: item.pic,
       picCandidates: item.picCandidates,
       note: item.note,
+      intro: item.introExcerpt,
+      categoryName: item.categoryName,
+      vodClass: item.vodClass,
+      latestTime: item.latestTime,
       sourceId: row.sourceId,
       lineIndex: row.lineIndex,
       episodeIndex: row.episodeIndex,
@@ -695,10 +708,66 @@ function readWatchRecent(limit: number): { ok: boolean; items: WatchRecentEntry[
       position: Math.round(row.position * 10) / 10,
       duration: Math.round(row.duration * 10) / 10,
       percent: row.duration > 0 ? Math.round((row.position / row.duration) * 100) : 0,
+      finished: row.finished,
       updatedAt: row.updatedAt
     })
   }
-  return { ok: true, items: result }
+  return result
+}
+
+/** 「继续观看」：未看完的最近一批，每个视频一行（由 watchStore.recent 保证） */
+function readWatchRecent(limit: number): { ok: boolean; items: WatchRecentEntry[] } {
+  if (!videoCacheReady) return { ok: true, items: [] }
+  return { ok: true, items: resolveWatchEntries(watchStore.recent(limit)) }
+}
+
+/**
+ * 播放历史（历史记录页）：和「继续观看」同一套条目口径，但不排除已经看完的集；
+ * `offset` 按视频算，`total` 是历史里一共涉及多少部片。
+ *
+ * `categoryId` 传本地一级分类 id 时只返回该分类（含子分类）下的视频：
+ * 进度表里没有分类，只能先把全部历史行按 `name_key` 换成缓存 id，再看这些视频的
+ * 来源有没有命中这个分类绑定的在线分类。历史最多 5000 行，一次全量解析在几十毫秒内，
+ * 换来的是「分类页的 total 和分页都准」——只筛当前一页的话翻页会漂。
+ */
+function readWatchHistory(
+  limit: number,
+  offset: number,
+  categoryId?: string
+): { ok: boolean; items: WatchRecentEntry[]; total: number } {
+  if (!videoCacheReady) return { ok: true, items: [], total: 0 }
+  const category = typeof categoryId === 'string' ? categoryId.trim() : ''
+  if (!category) {
+    return {
+      ok: true,
+      items: resolveWatchEntries(watchStore.history(limit, offset)),
+      total: watchStore.historyCount()
+    }
+  }
+  const { filters, empty } = resolveVideoFilters({
+    categoryId: category,
+    visibility: 'shown'
+  })
+  if (empty || !filters) return { ok: true, items: [], total: 0 }
+  const pairs = new Set(filters.map((filter) => `${filter.siteId}\u0000${filter.categoryId}`))
+  const rows = watchStore.history(WATCH_MAX_ROWS, 0)
+  const rowIds = videoStore.findVideoIdsByNameKeys(rows.map((row) => row.videoKey))
+  const videoIds = [...new Set(rows.map((row) => rowIds.get(row.videoKey) ?? 0))].filter(
+    (id) => id > 0
+  )
+  const allowed = new Set<number>()
+  for (const source of videoStore.listSourceCategories(videoIds)) {
+    if (pairs.has(`${source.siteId}\u0000${source.categoryId}`)) allowed.add(source.videoId)
+  }
+  const matched = rows.filter((row) => {
+    const videoId = rowIds.get(row.videoKey) ?? 0
+    return videoId > 0 && allowed.has(videoId)
+  })
+  return {
+    ok: true,
+    items: resolveWatchEntries(matched.slice(offset, offset + limit)),
+    total: matched.length
+  }
 }
 
 /** 收藏列表的一条：视频失效时仍用 name 快照显示「已失效」占位 */
@@ -715,8 +784,6 @@ interface FavoriteEntry {
   episodeCount: number
   /** 有没看完的观看进度（卡片按钮显示「继续观看」） */
   hasProgress: boolean
-  /** 缓存里还找得到（按 id 或 name_key） */
-  available: boolean
   item?: VideoListItem
 }
 
@@ -790,8 +857,7 @@ function readFavorites(): { ok: boolean; items: FavoriteEntry[] } {
         hasUpdate: row.hasUpdate,
         lastUpdateAt: row.lastUpdateAt,
         episodeCount: 0,
-        hasProgress: progressKeys.has(row.videoKey),
-        available: false
+        hasProgress: progressKeys.has(row.videoKey)
       })
       continue
     }
@@ -809,8 +875,7 @@ function readFavorites(): { ok: boolean; items: FavoriteEntry[] } {
         hasUpdate: row.hasUpdate,
         lastUpdateAt: row.lastUpdateAt,
         episodeCount: 0,
-        hasProgress: progressKeys.has(row.videoKey),
-        available: false
+        hasProgress: progressKeys.has(row.videoKey)
       })
       continue
     }
@@ -826,7 +891,6 @@ function readFavorites(): { ok: boolean; items: FavoriteEntry[] } {
       lastUpdateAt: row.lastUpdateAt,
       episodeCount: countsById.get(found.id)?.episodeCount ?? 0,
       hasProgress: progressKeys.has(row.videoKey),
-      available: true,
       item: found
     })
   }
@@ -1162,9 +1226,9 @@ function createWindow(): void {
     const WM_LBUTTONDBLCLK = 0x0203
     const TITLE_BAR_HEIGHT = 44
     const BRAND_ZONE_WIDTH = 150
-    // 右侧操作区：收藏 / 下载 / 控制台 / 设置四颗 30px 图标按钮 + 分隔线 + 三个窗口按钮，
-    // 加间距约 286px（改动 TitleBar 的按钮数量时这里要跟着改）
-    const ACTIONS_ZONE_WIDTH = 286
+    // 右侧操作区：收藏 / 历史 / 下载 / 控制台 / 设置五颗 30px 图标按钮 + 分隔线 + 三个窗口按钮，
+    // 加间距约 318px（改动 TitleBar 的按钮数量时这里要跟着改）
+    const ACTIONS_ZONE_WIDTH = 318
     // 与 TitleBar 中间「推荐 / 搜索 / 找片看」胶囊的实际宽度对齐（main.css 的 .titlebar-nav）：
     // 内边距 3+3、边框 1+1、两侧等宽按钮 82×2、搜索框 200、三处间距 6×2
     const CENTER_NAV_WIDTH = 384
@@ -1394,6 +1458,17 @@ ipcMain.on('watch:progress', (_event, input: WatchProgressInput) => {
 
 handleIpc('watch:recent', (_event, options?: { limit?: number }) =>
   readWatchRecent(Math.min(Math.max(Number(options?.limit) || 20, 1), 50))
+)
+
+// 历史记录页按视频分页：一次 30 部，最多 100 部（off 之后的页同样按视频算）；
+// 带 categoryId 时只返回该本地一级分类（含子分类）下的视频
+handleIpc(
+  'watch:history',
+  (_event, options?: { limit?: number; offset?: number; categoryId?: string }) => {
+    const limit = Math.min(Math.max(Number(options?.limit) || 30, 1), 100)
+    const offset = Math.max(Math.floor(Number(options?.offset) || 0), 0)
+    return readWatchHistory(limit, offset, options?.categoryId)
+  }
 )
 
 handleIpc('watch:forVideo', (_event, videoId: number) => {

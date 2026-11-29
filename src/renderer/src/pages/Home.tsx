@@ -731,12 +731,15 @@ function HomeLatest({
 function HomeView({
   active,
   onOpenConsole,
-  onOpenBrowse
+  onOpenBrowse,
+  onOpenHistory
 }: {
   /** 推荐页是不是正在展示：常驻页面被切走时要停掉全局快捷键与轮播 */
   active: boolean
   onOpenConsole: () => void
   onOpenBrowse: (categoryId: string | null) => void
+  /** 继续观看的「全部历史」入口 */
+  onOpenHistory: () => void
 }): React.JSX.Element {
   const [feed, setFeed] = useState<HomeFeed | null>(readLastFeed())
   const [loading, setLoading] = useState(readLastFeed() === null)
@@ -1060,7 +1063,11 @@ function HomeView({
           )}
 
           {/* 继续观看（A-04）：放在海报叠层和分类轨道之间，空数据时整块不渲染 */}
-          <ContinueWatching active={active} onItemsChange={setHasContinue} />
+          <ContinueWatching
+            active={active}
+            onItemsChange={setHasContinue}
+            onOpenHistory={onOpenHistory}
+          />
 
           {railSections.map(({ section, items }) => (
             <HomeRail

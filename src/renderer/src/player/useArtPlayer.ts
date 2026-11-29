@@ -325,9 +325,10 @@ export function useArtPlayer({
       backdrop: true,
       playsInline: true,
       airplay: false,
-      // ArtPlayer 的「上次看到 … 跳转播放」：小窗里不要，位置由画中画载荷的 startAt 决定，
-      // 再弹一条按 localStorage 记忆的提示只会和主播放器打架
-      autoPlayback: !compact,
+      // 关掉 ArtPlayer 自带的「上次看到 … 跳转播放」浮层（进度条上方那条提示）：
+      // 续播位置已经由主进程的观看进度决定，startAt 会自己 seek 并在左上角提示
+      //「已从 mm:ss 继续播放」，再叠一条按 localStorage 记忆的提示只会重复 / 打架
+      autoPlayback: false,
       moreVideoAttr: { preload: 'auto' },
       // 自定义图标挂在 ArtPlayer 的 icons 上，取出来是带 .art-icon 的元素
       icons: {

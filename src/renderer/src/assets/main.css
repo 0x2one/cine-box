@@ -5801,10 +5801,13 @@ body .ant-modal-root .ant-modal-wrap .ant-modal-body {
   white-space: nowrap;
 }
 
-/* 窄窗口（最小宽度 920px）下标题栏右侧有收藏 / 下载 / 控制台 / 设置四颗按钮，
-   把中间的搜索框收窄一点，避免导航胶囊和操作区挤在一起 */
+/* 窄窗口（最小宽度 920px）下标题栏右侧有收藏 / 历史 / 下载 / 控制台 / 设置五颗按钮，
+   把中间的搜索框收窄一点，避免导航胶囊和操作区挤在一起：
+   920px 时胶囊 292px 居中（314–606），操作区从 611 起，正好留 5px 空隙 */
 @media (max-width: 1040px) {
   .titlebar-search {
-    width: 150px;
+    width: 96px;
+    gap: 6px;
+    padding: 0 9px;
   }
 }

@@ -71,8 +71,12 @@ export interface WatchStore {
   close: () => void
   /** 写入一集的进度；videoId 反查不到 name_key 时返回 VIDEO_MISSING，不写脏数据 */
   save: (input: WatchProgressInput) => WatchSaveResult
-  /** 最近在看（未看完）的一批，按更新时间倒序 */
+  /** 最近在看（未看完）的一批，**每个视频只留最近一集**，按更新时间倒序 */
   recent: (limit: number) => WatchProgressRow[]
+  /** 播放历史：每个视频最近一集（含已看完），按更新时间倒序分页 */
+  history: (limit: number, offset: number) => WatchProgressRow[]
+  /** 播放历史涉及多少个视频（历史页的「共 N 部」） */
+  historyCount: () => number
   /** 某个视频的所有集 */
   forVideo: (videoId: number) => WatchProgressRow[]
   /** 某个 name_key 最近一条未看完的进度（续播入口） */
@@ -112,11 +116,38 @@ SELECT video_key, video_id, source_id, line_index, episode_index, episode_name,
        position, duration, finished, updated_at
 `
 
+/**
+ * 「继续观看」与「播放历史」都按**视频**出条目，而不是按集：
+ * 同一部剧看了五集只该占一个名额，否则先 LIMIT 20 再按视频去重，
+ * 20 个名额会被一部剧吃掉好几个，「最近 20 部」就名不副实。
+ * 所以先在窗口函数里按 video_key 排掉旧集（同一个视频只留 updated_at 最新的一行，
+ * 时间相同用 rowid 兜底，保证结果稳定），外层再按时间倒序取这一页。
+ */
 const SELECT_RECENT = `${SELECT_COLUMNS}
-FROM playback_progress
-WHERE finished = 0
-ORDER BY updated_at DESC
+FROM (
+  SELECT rowid AS rid, video_key, video_id, source_id, line_index, episode_index,
+         episode_name, position, duration, finished, updated_at,
+         ROW_NUMBER() OVER (PARTITION BY video_key ORDER BY updated_at DESC, rowid DESC) AS rn
+  FROM playback_progress
+  WHERE finished = 0
+)
+WHERE rn = 1
+ORDER BY updated_at DESC, rid DESC
 LIMIT ?`
+
+/** 历史记录：不排除已看完的集，其余与 recent 同一套「每个视频一行」的口径 */
+const SELECT_HISTORY = `${SELECT_COLUMNS}
+FROM (
+  SELECT rowid AS rid, video_key, video_id, source_id, line_index, episode_index,
+         episode_name, position, duration, finished, updated_at,
+         ROW_NUMBER() OVER (PARTITION BY video_key ORDER BY updated_at DESC, rowid DESC) AS rn
+  FROM playback_progress
+)
+WHERE rn = 1
+ORDER BY updated_at DESC, rid DESC
+LIMIT ? OFFSET ?`
+
+const COUNT_HISTORY = 'SELECT COUNT(DISTINCT video_key) AS n FROM playback_progress'
 
 const SELECT_FOR_VIDEO = `${SELECT_COLUMNS}
 FROM playback_progress
@@ -322,6 +353,31 @@ export function createWatchStore(
     }
   }
 
+  function history(limit: number, offset: number): WatchProgressRow[] {
+    // 历史页一页只取 30 部，但「按分类筛选」要先拿到全部历史再过滤（见 index.ts），
+    // 所以这里放宽到单库行数上限 5000，IPC 层仍然只允许一页最多 100
+    const size = Math.min(Math.max(Math.floor(Number(limit) || 30), 1), WATCH_MAX_ROWS)
+    const skip = Math.max(Math.floor(Number(offset) || 0), 0)
+    try {
+      return database()
+        .prepare(SELECT_HISTORY)
+        .all(size, skip)
+        .map((row) => rowToWatch(row as Record<string, unknown>))
+        .filter((row): row is WatchProgressRow => row !== null)
+    } catch {
+      return []
+    }
+  }
+
+  function historyCount(): number {
+    try {
+      const row = database().prepare(COUNT_HISTORY).get() as Record<string, unknown> | undefined
+      return num(row?.n)
+    } catch {
+      return 0
+    }
+  }
+
   function forVideo(videoId: number): WatchProgressRow[] {
     const id = Number(videoId)
     if (!Number.isInteger(id) || id <= 0) return []
@@ -433,6 +489,8 @@ export function createWatchStore(
     },
     save,
     recent,
+    history,
+    historyCount,
     forVideo,
     latestFor,
     unfinishedKeys,

@@ -1,39 +1,14 @@
 import { useCallback, useEffect, useState } from 'react'
 import { CloseOutlined } from '@ant-design/icons'
 import HomePicture from './HomePicture'
+import { episodeText, remainingText } from '../utils/watch'
 import '../assets/home.css'
 
-/** 继续观看最多铺 20 条：再往后翻也没意义，找片看看就行 */
+/** 继续观看最多铺 20 部：再往后翻也没意义，找片看看就行（按视频去重后仍然是 20 部） */
 const LIMIT = 20
 
 /** 没有自定义裁剪时按 cover 铺满，和 VideoCard 一致 */
 const FULL_CROP: HomeCrop = { x: 0, y: 0, w: 1, h: 1 }
-
-/** 剩余时长文案：「剩 34 分钟」/「剩不到 1 分钟」/「已看 12:34」 */
-function remainingText(item: WatchRecentEntry): string {
-  if (item.duration <= 0) return `已看 ${clock(item.position)}`
-  const left = Math.max(0, item.duration - item.position)
-  if (left < 60) return '即将看完'
-  const minutes = Math.round(left / 60)
-  if (minutes < 60) return `剩 ${minutes} 分钟`
-  const hours = Math.floor(minutes / 60)
-  const rest = minutes % 60
-  return rest > 0 ? `剩 ${hours} 小时 ${rest} 分钟` : `剩 ${hours} 小时`
-}
-
-function clock(seconds: number): string {
-  const total = Math.max(0, Math.floor(seconds))
-  const minutes = Math.floor(total / 60)
-  const rest = total % 60
-  return `${minutes}:${String(rest).padStart(2, '0')}`
-}
-
-/** 集数文案：优先用采集到的集名，其次「第 N 集」 */
-function episodeText(item: WatchRecentEntry): string {
-  const name = item.episodeName.trim()
-  if (name) return name
-  return `第 ${item.episodeIndex + 1} 集`
-}
 
 /**
  * 首页「继续观看」轨道（A-04）。
@@ -41,14 +16,18 @@ function episodeText(item: WatchRecentEntry): string {
  * 数据来自 `watch:recent`，不写进 `home.json`：避免污染推荐配置、备份与 feed 缓存。
  * 空数据 / 全部看完 / 缓存不可用时整块不渲染；点击卡片带 `startTime` 起播（不受
  * 「打开视频时自动续播」开关影响，这个入口永远是续播）。
+ * 这里只铺最近 20 部，更早的记录在「历史记录」页（标题栏的时钟图标）。
  */
 function ContinueWatching({
   active,
-  onItemsChange
+  onItemsChange,
+  onOpenHistory
 }: {
   active: boolean
   /** 有无可显示条目：推荐页据此决定要不要显示「还没有内容」的空状态 */
   onItemsChange?: (has: boolean) => void
+  /** 打开历史记录页 */
+  onOpenHistory?: () => void
 }): React.JSX.Element | null {
   const [items, setItems] = useState<WatchRecentEntry[] | null>(null)
 
@@ -116,6 +95,11 @@ function ContinueWatching({
         </h2>
         <div className="home-section-tools">
           <span className="continue-hint">从上次停下的位置接着看</span>
+          {onOpenHistory && (
+            <button type="button" className="home-section-more" onClick={onOpenHistory}>
+              全部历史
+            </button>
+          )}
         </div>
       </div>
 
@@ -165,7 +149,7 @@ function ContinueWatching({
               <span className="continue-dot" aria-hidden="true">
                 ·
               </span>
-              <span>{remainingText(item)}</span>
+              <span>{remainingText(item.position, item.duration)}</span>
             </p>
           </article>
         ))}

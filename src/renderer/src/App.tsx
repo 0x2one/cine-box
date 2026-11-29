@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import TitleBar from './components/TitleBar'
 import BrowseView from './pages/Browse'
 import Favorites from './pages/Favorites'
+import HistoryPage from './pages/History'
 import HomeView from './pages/Home'
 import SearchView from './pages/Search'
 import Settings from './pages/Settings'
@@ -27,6 +28,7 @@ const APP_VIEWS: AppView[] = [
   'browse',
   'search',
   'favorites',
+  'history',
   'downloads',
   'console',
   'settings',
@@ -160,6 +162,7 @@ function App({ startView = 'home' }: { startView?: AppStartView }): React.JSX.El
                   active={view === 'home'}
                   onOpenConsole={() => navigate('console')}
                   onOpenBrowse={openBrowse}
+                  onOpenHistory={() => navigate('history')}
                 />
               </DisplayPage>
             )}
@@ -190,6 +193,7 @@ function App({ startView = 'home' }: { startView?: AppStartView }): React.JSX.El
           <div className="page" key={view}>
             {view === 'console' && <Console onBack={backToDisplay} />}
             {view === 'favorites' && <Favorites onBack={backToDisplay} />}
+            {view === 'history' && <HistoryPage onBack={backToDisplay} />}
             {view === 'downloads' && <Downloads onBack={backToDisplay} />}
             {view === 'settings' && <Settings onBack={backToDisplay} />}
             {view === 'about' && <AboutPage onBack={backToDisplay} />}
