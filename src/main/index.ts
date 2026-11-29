@@ -2137,7 +2137,7 @@ handleIpc('videos:stats', () => {
   return videoStore.stats()
 })
 
-handleIpc('videos:capacity', (_event, options?: { sites?: boolean }) => {
+handleIpc('videos:capacity', async (_event, options?: { sites?: boolean }) => {
   if (!videoCacheReady) {
     return {
       dbBytes: 0,
@@ -2163,7 +2163,7 @@ handleIpc('videos:capacity', (_event, options?: { sites?: boolean }) => {
 handleIpc('videos:capacity:scan', async (_event, options?: { fixMissing?: boolean }) => {
   if (!videoCacheReady) return { ...cacheUnavailable(), drift: null }
   const drift = await detailCache.scan(Boolean(options?.fixMissing))
-  return { ...videoStore.capacity(siteNameMap()), drift }
+  return { ...(await videoStore.capacity(siteNameMap())), drift }
 })
 
 /**
@@ -2383,7 +2383,9 @@ handleIpc(
     const siteId = String(input?.siteId ?? '').trim()
     if (!siteId) return { ...empty, error: 'INVALID_INPUT' }
     // 先量好这个站点的详情体积，删完就查不到了
-    const before = videoStore.capacity(siteNameMap()).sites.find((row) => row.siteId === siteId)
+    const before = (await videoStore.capacity(siteNameMap())).sites.find(
+      (row) => row.siteId === siteId
+    )
     const removed = await scheduleSiteCachePurge(siteId)
     if (!removed) return { ...empty, error: 'DB' }
     const logs = collectLogs.clear(siteId)
@@ -3088,7 +3090,7 @@ handleIpc('videos:clear', async () => {
   // 有站点正在后台清理时先等它删完，否则它会在重建之后再去删一遍详情目录
   await waitSiteCachePurge()
   // 只为了算「释放了多少」，不需要按站点分组
-  const before = videoStore.capacity(undefined, false)
+  const before = await videoStore.capacity(undefined, false)
   try {
     await detailCache.removeAll()
     await videoStore.rebuild()

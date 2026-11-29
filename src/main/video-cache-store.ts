@@ -214,8 +214,11 @@ export interface VideoCacheStore {
   ) => { videoId: number; siteId: string; categoryId: string }[]
   updateVideo: (videoId: number, patch: VideoUpdateInput) => VideoUpdateResult
   stats: () => VideoStats
-  /** withSites = false 时跳过「按站点分组」的统计（十几万条来源要 100ms+，概览用不到） */
-  capacity: (siteNames?: Map<string, string>, withSites?: boolean) => VideoCapacity
+  /**
+   * 分段统计（每段之间让出事件循环，不堵主进程），所以要 await；
+   * withSites = false 时跳过「按站点分组」的统计（十几万条来源要 100ms+，概览用不到）
+   */
+  capacity: (siteNames?: Map<string, string>, withSites?: boolean) => Promise<VideoCapacity>
   getProgress: (id: string) => VideoCollectProgress | null
   listProgress: (siteId?: string) => VideoCollectProgress[]
   prepareTask: (input: {
@@ -325,6 +328,9 @@ CREATE INDEX IF NOT EXISTS idx_video_sources_full_run
 CREATE INDEX IF NOT EXISTS idx_video_sources_detail
   ON video_sources (site_id, detail_cached_at, detail_size)
   WHERE detail_cached_at <> '';
+-- 容量页「按站点统计」要 (site_id, COUNT(DISTINCT video_id))：这条覆盖索引让分组统计只扫索引，
+-- 56 万来源从 420ms 降到 90ms 以内（这里是控制台打开「容量」时的热点）
+CREATE INDEX IF NOT EXISTS idx_video_sources_site_video ON video_sources (site_id, video_id);
 
 CREATE VIRTUAL TABLE IF NOT EXISTS videos_fts USING fts5(
   search_text,
@@ -442,6 +448,17 @@ function num(value: unknown, fallback = 0): number {
 
 function text(value: unknown, fallback = ''): string {
   return typeof value === 'string' ? value : fallback
+}
+
+/**
+ * 让出主线程一个事件循环。
+ *
+ * node:sqlite 是同步 API，几十万行上的 `GROUP BY` / 全表扫描会把主进程按住几百毫秒——
+ * 期间所有 IPC（切控制台分区、采集进度上报、窗口操作）都得排队。分段的批量任务
+ * （容量统计、封面清洗、18+ 重建）每段之间必须调这个，把控制权还给事件循环。
+ */
+function yieldToLoop(): Promise<void> {
+  return new Promise<void>((resolve) => setImmediate(resolve))
 }
 
 function progressKey(siteId: string, mode: CollectMode, fetchRange: FetchRange): string {
@@ -779,7 +796,7 @@ export function createVideoCacheStore(
         for (let from = 0; from <= maxId; from += ADULT_BATCH) {
           if (adultRebuildRestart || db !== connection) break
           rebuildAdultBatch(connection, from, from + ADULT_BATCH)
-          await new Promise<void>((resolve) => setImmediate(resolve))
+          await yieldToLoop()
         }
         if (db !== connection) return
         if (!adultRebuildRestart) {
@@ -1577,7 +1594,7 @@ FROM collect_progress`)
         skipped,
         percent: total > 0 ? Math.min(100, Math.round((processed / total) * 100)) : 100
       })
-      await new Promise<void>((resolve) => setImmediate(resolve))
+      await yieldToLoop()
     }
     return { ok: true, total, changed, skipped, cancelled: false }
   }
@@ -1694,7 +1711,7 @@ FROM collect_progress`)
         }
       }
       // 让出主线程：一批 8ms 上下，别的 IPC、窗口操作能插进来
-      await new Promise<void>((resolve) => setImmediate(resolve))
+      await yieldToLoop()
     }
 
     const sites: PicSiteCoverage[] = [...coverage.entries()]
@@ -2192,18 +2209,24 @@ FROM collect_progress`)
     }
   }
 
-  function capacity(siteNames?: Map<string, string>, withSites = true): VideoCapacity {
+  /**
+   * 容量统计：缓存索引 + 详情文件的总量，以及按站点分组。
+   *
+   * 库大时（50 万视频 / 56 万来源）这条统计很贵：按站点分组要扫一遍来源表，无来源视频统计
+   * 还要把 `videos` 整表扫一遍。整段同步跑实测 750ms，期间切控制台分区要等 500ms 以上——
+   * 主进程被 SQLite 的同步查询按死了。所以这里分段跑、每段之间让出事件循环：
+   * 单段 40ms 以内，切分区、采集进度上报、窗口操作都照常走。
+   *
+   * 段与段之间数据可能被采集改掉，统计型页面对这点漂移不敏感。
+   * 只有按站点统计那一档才数无来源视频（概览的 `{ sites: false }` 不付这个开销）。
+   */
+  async function capacity(
+    siteNames?: Map<string, string>,
+    withSites = true
+  ): Promise<VideoCapacity> {
     const connection = database()
     const videoCount = num(
       (connection.prepare('SELECT COUNT(*) AS n FROM videos').get() as Record<string, unknown>).n
-    )
-    const sourceCount = num(
-      (
-        connection.prepare('SELECT COUNT(*) AS n FROM video_sources').get() as Record<
-          string,
-          unknown
-        >
-      ).n
     )
     const detail = connection
       .prepare(
@@ -2228,53 +2251,83 @@ FROM collect_progress`)
         "SELECT MAX(finished_at) AS at FROM collect_progress WHERE status = 'done' AND finished_at <> ''"
       )
       .get() as Record<string, unknown>
+    // 上面几条 COUNT 在大库上各 10ms 上下，合起来已经够让一次
+    await yieldToLoop()
 
-    // 「按站点分组」要扫全部来源行（十几万条时 100ms+），只有容量页需要；
-    // 无来源视频同样只在这条路径上数（概览的 capacity({ sites: false }) 不付这个开销）。
-    // 这里列出「有来源的所有站点」而不只是有详情的：容量页的「删除数据」要按站点清理，
-    // 没开详情缓存的站点也得能删；详情那两列在页面上照常显示 0 个 / 0 B。
-    const siteRows =
-      withSites === false
-        ? []
-        : (connection
-            .prepare(
-              `SELECT site_id,
-                      COUNT(DISTINCT video_id) AS videos,
-                      COUNT(*) AS sources,
-                      SUM(CASE WHEN detail_cached_at <> '' THEN 1 ELSE 0 END) AS detail_count,
-                      SUM(CASE WHEN detail_cached_at <> '' THEN detail_size ELSE 0 END) AS detail_bytes
-               FROM video_sources
-               GROUP BY site_id`
-            )
-            .all() as Record<string, unknown>[])
-    const orphanCount =
-      withSites === false
-        ? 0
-        : num(
-            (
-              connection
-                .prepare(
-                  `SELECT COUNT(*) AS n FROM videos v
-                    WHERE NOT EXISTS (SELECT 1 FROM video_sources s WHERE s.video_id = v.id)`
-                )
-                .get() as Record<string, unknown>
-            ).n
-          )
-    const sites: VideoCapacitySite[] = siteRows.map((raw) => {
-      const siteId = text(raw.site_id)
-      return {
-        siteId,
-        siteName: siteNames?.get(siteId) ?? '',
-        videoCount: num(raw.videos),
-        sourceCount: num(raw.sources),
-        detailCount: num(raw.detail_count),
-        detailBytes: num(raw.detail_bytes)
+    let sourceCount = 0
+    const sites: VideoCapacitySite[] = []
+    if (withSites) {
+      // 详情体积走 partial index（只覆盖有详情的行，几十条），先按站点拆好，下面站点循环不再查
+      const detailBySite = new Map<string, { count: number; bytes: number }>()
+      for (const raw of connection
+        .prepare(
+          `SELECT site_id, COUNT(*) AS n, COALESCE(SUM(detail_size), 0) AS bytes
+           FROM video_sources WHERE detail_cached_at <> ''
+           GROUP BY site_id`
+        )
+        .all() as Record<string, unknown>[]) {
+        detailBySite.set(text(raw.site_id), { count: num(raw.n), bytes: num(raw.bytes) })
       }
-    })
-    sites.sort(
-      (left, right) =>
-        right.detailBytes - left.detailBytes || left.siteId.localeCompare(right.siteId)
-    )
+      // 这里列出「有来源的所有站点」而不只是有详情的：容量页的「删除数据」要按站点清理，
+      // 没开详情缓存的站点也得能删；详情那两列在页面上照常显示 0 个 / 0 B。
+      const siteIds = (
+        connection.prepare('SELECT DISTINCT site_id FROM video_sources').all() as Record<
+          string,
+          unknown
+        >[]
+      ).map((raw) => text(raw.site_id))
+      const siteStats = connection.prepare(
+        `SELECT COUNT(*) AS sources, COUNT(DISTINCT video_id) AS videos
+         FROM video_sources WHERE site_id = ?`
+      )
+      // 一个站点一段：走 (site_id, video_id) 覆盖索引，最大的站点（22 万来源）单段 30ms 上下
+      for (const siteId of siteIds) {
+        const stats = siteStats.get(siteId) as Record<string, unknown>
+        const detailRow = detailBySite.get(siteId)
+        sites.push({
+          siteId,
+          siteName: siteNames?.get(siteId) ?? '',
+          videoCount: num(stats.videos),
+          sourceCount: num(stats.sources),
+          detailCount: detailRow?.count ?? 0,
+          detailBytes: detailRow?.bytes ?? 0
+        })
+        sourceCount += num(stats.sources)
+        await yieldToLoop()
+      }
+      sites.sort(
+        (left, right) =>
+          right.detailBytes - left.detailBytes || left.siteId.localeCompare(right.siteId)
+      )
+    } else {
+      sourceCount = num(
+        (
+          connection.prepare('SELECT COUNT(*) AS n FROM video_sources').get() as Record<
+            string,
+            unknown
+          >
+        ).n
+      )
+    }
+
+    // 无来源视频：正常流程不会留行，但数它要把 `videos` 整表扫一遍（50 万行 100ms），
+    // 按 id 区间拆成 5 万一段，单段 30ms 上下
+    let orphanCount = 0
+    if (withSites) {
+      const maxId = num(
+        (connection.prepare('SELECT MAX(id) AS id FROM videos').get() as Record<string, unknown>).id
+      )
+      const bandStmt = connection.prepare(
+        `SELECT COUNT(*) AS n FROM videos v
+          WHERE v.id >= ? AND v.id < ?
+            AND NOT EXISTS (SELECT 1 FROM video_sources s WHERE s.video_id = v.id)`
+      )
+      const band = 50000
+      for (let from = 0; from <= maxId; from += band) {
+        orphanCount += num((bandStmt.get(from, from + band) as Record<string, unknown>).n)
+        await yieldToLoop()
+      }
+    }
 
     const dbFileBytes = fileSize(file)
     const walBytes = fileSize(`${file}-wal`)

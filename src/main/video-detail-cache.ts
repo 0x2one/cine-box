@@ -741,7 +741,7 @@ export function createVideoDetailCache(options: {
     }
     return {
       indexCount: indexed.length,
-      indexBytes: store.capacity().detailBytes,
+      indexBytes: (await store.capacity()).detailBytes,
       fileCount,
       fileBytes,
       missing,
