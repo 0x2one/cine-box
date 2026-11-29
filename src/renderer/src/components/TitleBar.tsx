@@ -160,8 +160,8 @@ function TitleBar({ view, onNavigate }: TitleBarProps): React.JSX.Element {
           type="button"
           className={`titlebar-action${view === 'favorites' ? ' is-active' : ''}`}
           onClick={() => onNavigate('favorites')}
-          title="收藏"
-          aria-label="收藏"
+          title="我的收藏"
+          aria-label="我的收藏"
           aria-current={view === 'favorites' ? 'page' : undefined}
         >
           <HeartOutlined />
