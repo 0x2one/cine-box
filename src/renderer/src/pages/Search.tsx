@@ -5,6 +5,8 @@ import {
   CloseOutlined,
   DatabaseOutlined,
   GlobalOutlined,
+  HeartFilled,
+  HeartOutlined,
   HistoryOutlined,
   SearchOutlined
 } from '@ant-design/icons'
@@ -234,6 +236,29 @@ function SearchResultRow({
     void window.api.player.open({ videoId: item.id, title: item.name })
   }
 
+  /**
+   * 封面右上角的收藏心形：初值取主进程随结果一起下发的 `favorited`（`videos:list` 已按
+   * name_key 批量判定），点击先在本地翻转、失败再翻回来——和 `VideoCard` 同一套乐观更新。
+   * 这里不通知父级：搜索页只在行内看状态，收藏页下次进入时自己会重拉。
+   */
+  const [localFav, setLocalFav] = useState<boolean | null>(null)
+  const favorited = localFav ?? item.favorited === true
+
+  const toggleFavorite = (): void => {
+    const next = !favorited
+    setLocalFav(next)
+    void window.api.favorites
+      .toggle({ videoId: item.id })
+      .then((result) => {
+        if (!result.ok) {
+          setLocalFav(!next)
+          return
+        }
+        setLocalFav(result.favorited)
+      })
+      .catch(() => setLocalFav(!next))
+  }
+
   return (
     <article className="search-result is-openable">
       <div className="search-result-cover">
@@ -247,6 +272,17 @@ function SearchResultRow({
           aria-label={`播放 ${item.name}`}
           onClick={open}
         />
+        {/* 压在封面右上角的收藏心形：空心 = 添加到我的收藏，实心 = 已在收藏里（点了取消） */}
+        <button
+          type="button"
+          className={`search-cover-fav${favorited ? ' is-on' : ''}`}
+          title={favorited ? `取消收藏《${item.name}》` : `添加到我的收藏《${item.name}》`}
+          aria-label={favorited ? `取消收藏 ${item.name}` : `添加到我的收藏 ${item.name}`}
+          aria-pressed={favorited}
+          onClick={toggleFavorite}
+        >
+          {favorited ? <HeartFilled /> : <HeartOutlined />}
+        </button>
       </div>
 
       <div className="search-result-main">
