@@ -35,17 +35,6 @@ interface AppApi {
   onNavigate: (callback: (route: string) => void) => () => void
 }
 
-/** 连播队列里的一项（A-09） */
-interface PlayerQueueItem {
-  videoId: number
-  title: string
-}
-
-interface PlayerQueueState {
-  items: PlayerQueueItem[]
-  index: number
-}
-
 /** 渲染层点某一集时传给播放窗的信息：详情由播放页自己按 videoId 取 */
 interface PlayerOpenInput {
   videoId: number
@@ -60,10 +49,6 @@ interface PlayerOpenInput {
   episodeName?: string
   /** 起播位置（秒）：续播用；<5 秒或离结尾不足 10 秒时播放页不跳 */
   startTime?: number
-  /** 连播队列：从收藏 / 搜索结果一次播多个视频 */
-  queue?: PlayerQueueItem[]
-  /** 当前播的是队列里的第几项 */
-  queueIndex?: number
 }
 
 interface PlayerPayload extends Omit<PlayerOpenInput, 'videoId'> {
@@ -86,7 +71,7 @@ interface PlayerPayload extends Omit<PlayerOpenInput, 'videoId'> {
 
 interface PlayerOpenResult {
   ok: boolean
-  /** INVALID_INPUT：videoId 不合法；QUEUE_END：队列已经播完 */
+  /** INVALID_INPUT：videoId 不合法 */
   error?: string
 }
 
@@ -94,16 +79,6 @@ interface PlayerApi {
   open: (input: PlayerOpenInput) => Promise<PlayerOpenResult>
   payload: () => Promise<PlayerPayload | null>
   onLoad: (callback: (payload: PlayerPayload) => void) => () => void
-  /** 队列播完当前项：切到下一部 */
-  next: () => Promise<PlayerOpenResult>
-  /** 队列面板：播放指定项 */
-  playQueueItem: (index: number) => Promise<PlayerOpenResult>
-  /** 队列面板：移除一项 */
-  removeQueueItem: (index: number) => Promise<PlayerQueueState>
-  /** 队列面板：清空 */
-  clearQueue: () => Promise<PlayerQueueState>
-  /** 队列变化（移除 / 清空 / 切下一项） */
-  onQueue: (callback: (state: PlayerQueueState) => void) => () => void
 }
 
 /**

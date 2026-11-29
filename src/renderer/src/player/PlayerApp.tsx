@@ -89,7 +89,7 @@ function readPanelOpen(): boolean {
 
 function readPanelTab(): PlayerPanelTab {
   const stored = localStorage.getItem(PANEL_TAB_KEY)
-  return stored === 'info' || stored === 'queue' ? stored : 'episodes'
+  return stored === 'info' ? 'info' : 'episodes'
 }
 
 /** 秒 → 12:34 / 1:02:03：续播提示与「从头播放」用 */
@@ -253,12 +253,6 @@ function PlayerSession({
   const [cacheBroken, setCacheBroken] = useState<Set<string>>(new Set())
   /** 续播提示：从上次的位置起播后显示「已从 12:34 继续播放」+ 从头播放 */
   const [resumeNotice, setResumeNotice] = useState<{ seconds: number } | null>(null)
-  /** 连播队列（A-09）：主进程维护，这里只镜像一份给面板 */
-  const [queue, setQueue] = useState<PlayerQueueState>(() =>
-    payload.queue && payload.queue.length > 0
-      ? { items: payload.queue, index: payload.queueIndex ?? 0 }
-      : { items: [], index: 0 }
-  )
   const stageRef = useRef<HTMLDivElement>(null)
   const resumeTimerRef = useRef(0)
   /** 进度上报：播放器 hook 之后才建立，事件处理函数通过 ref 调它 */
@@ -650,7 +644,7 @@ function PlayerSession({
     document.title = episodeName ? `${title} · ${episodeName} — 映盒影院` : `${title} — 映盒影院`
   }, [title, episodeName])
 
-  // 自动连播：先在本线路里往下走；本线路播完还有播放队列就切下一部（A-09）
+  // 自动连播：播完一集后按「自动连播」开关决定要不要往下走
   const goNext = useCallback(() => {
     if (!line) return
     // 播完这一集：先按「看完」落一次进度，续播 / 剧集标记才不会停在 99%
@@ -658,10 +652,8 @@ function PlayerSession({
     if (!autoNext) return
     if (episodeIndex + 1 < line.episodes.length) {
       setEpisodeIndex(episodeIndex + 1)
-      return
     }
-    if (queue.items.length > queue.index + 1) void window.api.player.next()
-  }, [autoNext, line, episodeIndex, queue.items.length, queue.index])
+  }, [autoNext, line, episodeIndex])
 
   /** 缓存若干集（当前集 / 多选批量都走这里） */
   const cacheEpisodes = useCallback(
@@ -854,27 +846,6 @@ function PlayerSession({
     playbackRef.current.seekTo(0)
     watchRef.current.report({ reset: true })
     noticeRef.current('已从头播放')
-  }, [])
-
-  // 队列变化：移除 / 清空 / 播完切下一项时同步面板
-  useEffect(() => window.api.player.onQueue((state) => setQueue(state)), [])
-
-  const playQueueItem = useCallback((index: number): void => {
-    void window.api.player.playQueueItem(index)
-  }, [])
-
-  const removeQueueItem = useCallback((index: number): void => {
-    void window.api.player
-      .removeQueueItem(index)
-      .then((state) => setQueue(state))
-      .catch(() => {})
-  }, [])
-
-  const clearQueue = useCallback((): void => {
-    void window.api.player
-      .clearQueue()
-      .then((state) => setQueue(state))
-      .catch(() => {})
   }, [])
 
   /**
@@ -1157,10 +1128,6 @@ function PlayerSession({
     return lines[(index + 1) % lines.length]
   }, [line, lines])
 
-  /** 队列清空后如果还停在「队列」tab，退回剧集 */
-  const effectivePanelTab: PlayerPanelTab =
-    panelTab === 'queue' && queue.items.length === 0 ? 'episodes' : panelTab
-
   return (
     <div className="player-app">
       <PlayerTitleBar
@@ -1305,7 +1272,7 @@ function PlayerSession({
 
         {line && panelOpen && (
           <PlayerPanel
-            tab={effectivePanelTab}
+            tab={panelTab}
             onTab={onPanelTab}
             lines={lines}
             slots={sourceSlots}
@@ -1324,10 +1291,6 @@ function PlayerSession({
             watchStates={watchStates}
             cacheBusy={cacheBusy}
             onCacheEpisodes={cacheEpisodes}
-            queue={queue.items.length > 0 ? queue : null}
-            onQueuePlay={playQueueItem}
-            onQueueRemove={removeQueueItem}
-            onQueueClear={clearQueue}
           />
         )}
 

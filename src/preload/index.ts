@@ -33,25 +33,6 @@ const api = {
       return () => {
         ipcRenderer.removeListener('player:load', handler)
       }
-    },
-    /** 队列播完当前项：切到下一部（队列为空时返回 QUEUE_END） */
-    next: (): Promise<PlayerOpenResult> => ipcRenderer.invoke('player:next'),
-    /** 队列面板：播放指定项 */
-    playQueueItem: (index: number): Promise<PlayerOpenResult> =>
-      ipcRenderer.invoke('player:queue:play', index),
-    /** 队列面板：移除一项 */
-    removeQueueItem: (index: number): Promise<PlayerQueueState> =>
-      ipcRenderer.invoke('player:queue:remove', index),
-    /** 队列面板：清空 */
-    clearQueue: (): Promise<PlayerQueueState> => ipcRenderer.invoke('player:queue:clear'),
-    /** 队列变化：移除 / 清空 / 播完切下一项后同步面板 */
-    onQueue: (callback: (state: PlayerQueueState) => void): (() => void) => {
-      const handler = (_event: Electron.IpcRendererEvent, state: PlayerQueueState): void =>
-        callback(state)
-      ipcRenderer.on('player:queue', handler)
-      return () => {
-        ipcRenderer.removeListener('player:queue', handler)
-      }
     }
   },
   /** 观看进度（A-01 / A-02）：播放页上报、首页「继续观看」、剧集面板标记 */
