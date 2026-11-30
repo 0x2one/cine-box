@@ -120,7 +120,7 @@ function TitleBar({ view, onNavigate }: TitleBarProps): React.JSX.Element {
     { key: 'history', icon: <HistoryOutlined />, label: '历史记录' },
     { key: 'downloads', icon: <DownloadIcon />, label: '下载中心' },
     { type: 'divider' },
-    { key: 'console', icon: <AppstoreOutlined />, label: '控制台' },
+    { key: 'console', icon: <AppstoreOutlined />, label: '控制台', 'data-testid': 'menu-console' },
     { key: 'settings', icon: <SettingOutlined />, label: '设置' }
   ]
 
@@ -206,6 +206,7 @@ function TitleBar({ view, onNavigate }: TitleBarProps): React.JSX.Element {
             title="更多功能"
             aria-label="更多功能"
             aria-haspopup="menu"
+            data-testid="titlebar-more"
           >
             <MoreOutlined />
           </button>

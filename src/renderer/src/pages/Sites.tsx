@@ -553,7 +553,11 @@ function SitesPanel({
 
   return (
     <>
-      <div className="settings-panel-head has-actions">
+      {/*
+        SitesPanel 返回的是 Fragment，没法在根上放属性；e2e 用这块吸顶标题当「站点页」的锚点
+        （面板的头，切换分区后必然先出现），所以 data-testid 放在这里，不额外包一层 div 改布局。
+      */}
+      <div className="settings-panel-head has-actions" data-testid="sites-page">
         <h2 className="settings-panel-title">{title}</h2>
         <span className="settings-panel-sep">·</span>
         <p className="settings-panel-desc">

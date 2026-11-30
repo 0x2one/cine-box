@@ -151,7 +151,7 @@ function App({ startView = 'home' }: { startView?: AppStartView }): React.JSX.El
   }, [])
 
   return (
-    <div className="app-shell">
+    <div className="app-shell" data-testid="app-root">
       <TitleBar view={view} onNavigate={navigate} />
       <main className="app-body">
         {isDisplayView(view) ? (

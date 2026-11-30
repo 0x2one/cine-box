@@ -899,7 +899,7 @@ function HomeView({
     : []
 
   return (
-    <div className="home-view">
+    <div className="home-view" data-testid="home-page">
       {loading ? (
         <div className="home-loading">
           <Spin />

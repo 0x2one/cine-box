@@ -147,7 +147,7 @@ function Console({ onBack }: { onBack: () => void }): React.JSX.Element {
   }
 
   return (
-    <div className="page-inner page-inner--rail">
+    <div className="page-inner page-inner--rail" data-testid="console-page">
       {/* 视觉上不再显示页面大标题，保留给屏幕阅读器 */}
       <h1 className="visually-hidden">控制台</h1>
 
@@ -167,6 +167,7 @@ function Console({ onBack }: { onBack: () => void }): React.JSX.Element {
                 key={item.key}
                 type="button"
                 className={`settings-nav-item${active ? ' is-active' : ''}`}
+                data-testid={item.key === 'sites' ? 'console-nav-sites' : undefined}
                 onClick={() => goSection(item.key)}
               >
                 <Icon />
