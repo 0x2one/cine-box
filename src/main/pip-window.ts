@@ -1,6 +1,7 @@
 import { BrowserWindow, ipcMain, screen } from 'electron'
 import { join } from 'path'
 import { is } from '@electron-toolkit/utils'
+import { playerWebSecurity } from './player-web-security'
 
 /**
  * 画中画小窗的载荷：只带一条可以直接播的地址，不去查详情。
@@ -35,8 +36,8 @@ export interface PipCloseInput {
 
 /** 画中画小窗的固定底色：跟播放页一样是深色，首帧之前不会闪白 */
 const PIP_BG = '#0c0f13'
-/** 默认尺寸：16:9 的视频区再加 30px 标题条 */
-const DEFAULT_SIZE = { width: 468, height: 293 }
+/** 默认尺寸：16:9 的视频区再加 30px 标题条（C-08 的迷你播放器目标尺寸约 420×260） */
+const DEFAULT_SIZE = { width: 420, height: 266 }
 /** 距离屏幕右下角的边距 */
 const SCREEN_MARGIN = 24
 
@@ -60,6 +61,8 @@ export function createPipWindowManager(options: {
   open: (input: PipOpenInput) => { ok: boolean; error?: string }
   close: (input?: PipCloseInput) => void
   isOpen: () => boolean
+  /** 画中画窗的 webContents id（窗口没开时为 null）：`player:streamUrl` 按 sender 鉴权 */
+  webContentsId: () => number | null
 } {
   let pipWindow: BrowserWindow | null = null
   let payload: PipPayload | null = null
@@ -113,9 +116,10 @@ export function createPipWindowManager(options: {
       backgroundColor: PIP_BG,
       webPreferences: {
         preload: options.preload,
+        // 与播放窗同因：共享 preload 的 @electron-toolkit/preload 无法在沙箱里 require，保持 false
         sandbox: false,
-        // 和播放窗同一个理由：第三方 m3u8 / 分片未必带 CORS 头，脚本仍由 CSP 限制
-        webSecurity: false,
+        // 恢复同源策略（E-06）：远程流由主进程 stream-proxy 改写成本机地址，不再关闭 CORS
+        webSecurity: playerWebSecurity(),
         autoplayPolicy: 'no-user-gesture-required'
       }
     })
@@ -123,7 +127,8 @@ export function createPipWindowManager(options: {
     window.setAlwaysOnTop(true, process.platform === 'darwin' ? 'floating' : 'screen-saver')
 
     window.on('ready-to-show', () => {
-      window.show()
+      // 置顶小窗不抢焦点：用户可能正在主窗口浏览，小窗自己浮出来播就行
+      window.showInactive()
     })
 
     window.on('closed', () => {
@@ -134,6 +139,26 @@ export function createPipWindowManager(options: {
       notifyOnClose = true
       if (notify) options.onClosed?.({ position })
     })
+
+    if (process.platform === 'win32') {
+      /*
+       * 双击画面还原（C-08）：整个画面都是拖拽区，`-webkit-app-region: drag` 会吞掉
+       * 所有 DOM 鼠标事件（渲染层收不到 dblclick），所以只能像播放窗那样在系统消息层拦。
+       * 双击 = 「回到播放器」：把当前位置交回播放页后关窗，进度不丢。
+       * 右上角两颗按钮（宽 60、高 30）上的双击不算，避免误触。
+       */
+      const WM_LBUTTONDBLCLK = 0x0203
+      const ACTIONS_ZONE = { width: 60, height: 30 }
+      window.hookWindowMessage(WM_LBUTTONDBLCLK, () => {
+        if (window.isDestroyed()) return
+        const cursor = screen.getCursorScreenPoint()
+        const bounds = window.getBounds()
+        const x = cursor.x - bounds.x
+        const y = cursor.y - bounds.y
+        if (y <= ACTIONS_ZONE.height && x >= bounds.width - ACTIONS_ZONE.width) return
+        close({ focusPlayer: true })
+      })
+    }
 
     loadPage(window)
     return window
@@ -151,7 +176,8 @@ export function createPipWindowManager(options: {
     payload = {
       url,
       type: input?.type === 'auto' ? 'auto' : 'm3u8',
-      title: typeof input?.title === 'string' && input.title.trim() ? input.title.trim() : '正在播放',
+      title:
+        typeof input?.title === 'string' && input.title.trim() ? input.title.trim() : '正在播放',
       episode: typeof input?.episode === 'string' ? input.episode.trim() : undefined,
       position: lastPosition,
       token: ++token
@@ -197,6 +223,7 @@ export function createPipWindowManager(options: {
   return {
     open,
     close,
-    isOpen: () => Boolean(pipWindow && !pipWindow.isDestroyed())
+    isOpen: () => Boolean(pipWindow && !pipWindow.isDestroyed()),
+    webContentsId: () => (pipWindow && !pipWindow.isDestroyed() ? pipWindow.webContents.id : null)
   }
 }

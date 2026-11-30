@@ -172,8 +172,14 @@ export interface ArtPlayerHandle {
    * timeoutMs 默认 6s；在线流换源（强制刷新）可能更慢，调用方可以放宽。
    */
   switchSource: (nextUrl: string, fallbackUrl?: string, timeoutMs?: number) => Promise<boolean>
-  /** 当前播放位置：切源前用来判断「是不是已经快播完了」 */
-  position: () => { currentTime: number; duration: number } | null
+  /** 当前播放位置：切源前用来判断「是不是已经快播完了」；媒体会话还要读倍速 */
+  position: () => { currentTime: number; duration: number; playbackRate: number } | null
+  /**
+   * 订阅播放 / 暂停状态变化（播放器控制条、键盘热键、投屏 / 画中画都会经过它）：
+   * 系统媒体控制（C-07）用它同步 `navigator.mediaSession.playbackState`。
+   * 监听表放在实例外面，播放器重建（重试 / 换集重建）后订阅仍然有效。
+   */
+  subscribePlaying: (listener: (playing: boolean) => void) => () => void
   /** 暂停本地播放（投屏开始时用，避免电视和电脑同时出声） */
   pause: () => void
   /** 恢复本地播放（停投后回到电脑继续看） */
@@ -269,6 +275,8 @@ export function useArtPlayer({
   const aspectRef = useRef<Artplayer['aspectRatio']>(DEFAULT_ASPECT)
   /** 控制条显隐的订阅者：监听表放在实例外面，播放器重建期间订阅不会丢 */
   const controlListenersRef = useRef<Set<() => void>>(new Set())
+  /** 播放 / 暂停的订阅者（媒体会话用）：同样放在实例外面，重建后接着生效 */
+  const playingListenersRef = useRef<Set<(playing: boolean) => void>>(new Set())
   const controls = useMemo<PlayerControlsState>(
     () => ({
       visible: () => artRef.current?.controls.show ?? false,
@@ -292,6 +300,17 @@ export function useArtPlayer({
     }),
     []
   )
+  /**
+   * 播放 / 暂停变化的订阅口：媒体会话据此同步系统面板上的播放状态。
+   * 只转发事件，当前状态仍以 `controls.playing()` 为准，两边不会各存一份。
+   */
+  const subscribePlaying = useCallback((listener: (playing: boolean) => void) => {
+    const listeners = playingListenersRef.current
+    listeners.add(listener)
+    return () => {
+      listeners.delete(listener)
+    }
+  }, [])
   /** 全屏 HUD 的挂载点：播放器建好之后才有 */
   const [hudHost, setHudHost] = useState<HTMLElement | null>(null)
   /** 播放器元素本身：截图提示要 portal 进它里面，全屏时才看得见（见 C-04） */
@@ -361,7 +380,12 @@ export function useArtPlayer({
       // 续播位置已经由主进程的观看进度决定，startAt 会自己 seek 并在左上角提示
       //「已从 mm:ss 继续播放」，再叠一条按 localStorage 记忆的提示只会重复 / 打架
       autoPlayback: false,
-      moreVideoAttr: { preload: 'auto' },
+      // 本机文件（mp4）用 crossorigin 取字节：webSecurity 恢复后 canvas 截图才不会被污染。
+      // HLS 走 MSE，不需要这个属性。
+      moreVideoAttr:
+        typeRef.current === 'auto'
+          ? { preload: 'auto', crossOrigin: 'anonymous' }
+          : { preload: 'auto' },
       // 自定义图标挂在 ArtPlayer 的 icons 上，取出来是带 .art-icon 的元素
       icons: {
         episodes: EPISODES_ICON,
@@ -472,6 +496,17 @@ export function useArtPlayer({
       for (const listener of controlListenersRef.current) listener()
     }
     instance.on('control', notifyControls)
+
+    // 播放 / 暂停：媒体会话要据此同步系统面板上的状态（播放器重建后重新挂一遍）。
+    // 播完也按「不在播」转发：系统面板会从播放切回暂停，按播放就是从结尾重来。
+    const notifyPlaying = (): void => {
+      const video = instance.video
+      const playing = Boolean(video && !video.paused && !video.ended)
+      for (const listener of playingListenersRef.current) listener(playing)
+    }
+    instance.on('video:play', notifyPlaying)
+    instance.on('video:pause', notifyPlaying)
+    instance.on('video:ended', notifyPlaying)
 
     // 全屏 HUD 的挂载点：全屏元素是播放器本身（ArtPlayer 直接 requestFullscreen `.art-video-player`），
     // 只能挂在它里面；`.player-stage` 里的兄弟节点全屏时一律看不见
@@ -623,6 +658,9 @@ export function useArtPlayer({
 
     return () => {
       instance.off('control', notifyControls)
+      instance.off('video:play', notifyPlaying)
+      instance.off('video:pause', notifyPlaying)
+      instance.off('video:ended', notifyPlaying)
       hud.remove()
       setHudHost(null)
       setPlayerHost(null)
@@ -729,7 +767,12 @@ export function useArtPlayer({
   const position = useCallback(() => {
     const instance = artRef.current
     if (!instance) return null
-    return { currentTime: instance.currentTime, duration: instance.duration }
+    return {
+      currentTime: instance.currentTime,
+      duration: instance.duration,
+      // 媒体会话的进度状态要按倍速换算：读完 `video.playbackRate` 才拿得到当前倍速
+      playbackRate: instance.video.playbackRate
+    }
   }, [])
 
   /**
@@ -802,6 +845,7 @@ export function useArtPlayer({
     notice,
     switchSource,
     position,
+    subscribePlaying,
     pause,
     resume,
     seekTo,

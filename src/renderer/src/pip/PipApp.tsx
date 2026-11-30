@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { CloseOutlined, ExportOutlined } from '@ant-design/icons'
 import { findAccent } from '../theme/appearance'
 import { useArtPlayer, type PlayerControlsState } from '../player/useArtPlayer'
+import { useStreamUrl } from '../player/stream-url'
 
 /**
  * 多久没动鼠标就把两条操作栏一起收起来（毫秒）。
@@ -16,6 +17,8 @@ interface PlaybackRef {
 
 interface PipStageProps {
   payload: PipPayload
+  /** 已经过代理转换的播放地址：远程流走本机代理，本机缓存 / 文件原样 */
+  url: string
   accent: string
   playbackRef: React.RefObject<PlaybackRef>
   /** 把控制条的句柄交给外层：顶部操作栏要跟它同一个开关 */
@@ -29,6 +32,7 @@ interface PipStageProps {
  */
 function PipStage({
   payload,
+  url,
   accent,
   playbackRef,
   onControls,
@@ -37,7 +41,7 @@ function PipStage({
   const stageRef = useRef<HTMLDivElement>(null)
   const { position, controls } = useArtPlayer({
     containerRef: stageRef,
-    url: payload.url,
+    url,
     type: payload.type,
     accent,
     compact: true,
@@ -82,6 +86,17 @@ function PipApp({ initialAccent }: { initialAccent: string }): React.JSX.Element
   const [error, setError] = useState('')
   const playbackRef = useRef<PlaybackRef>({ position: () => 0 })
   const accent = findAccent(initialAccent).dark
+  /**
+   * 播放地址统一过一遍代理（E-06）：正常入口传来的已经是本机代理地址，
+   * 本机缓存 / cine-file 会被 useStreamUrl 原样放行，不会二次套代理。
+   */
+  const {
+    url: streamUrl,
+    pending: streamPending,
+    fellBack: streamFellBack
+  } = useStreamUrl(payload?.url)
+  /** 代理转换失败已经回退到原始地址：和播放器错误共用底部提示，不静默降级 */
+  const errorText = error || (streamFellBack ? '播放地址代理失败，已回退直连' : '')
 
   useEffect(() => {
     let alive = true
@@ -186,17 +201,18 @@ function PipApp({ initialAccent }: { initialAccent: string }): React.JSX.Element
         {episode && <span className="pip-episode">{episode}</span>}
       </header>
 
-      {payload ? (
+      {payload && streamUrl ? (
         <PipStage
           key={payload.token}
           payload={payload}
+          url={streamUrl}
           accent={accent}
           playbackRef={playbackRef}
           onControls={setControls}
           onError={setError}
         />
       ) : (
-        <div className="pip-state">正在准备画中画…</div>
+        <div className="pip-state">{streamPending ? '正在连接播放代理…' : '正在准备画中画…'}</div>
       )}
 
       {/*
@@ -225,7 +241,7 @@ function PipApp({ initialAccent }: { initialAccent: string }): React.JSX.Element
         </button>
       </div>
 
-      {error && <p className="pip-error">{error}</p>}
+      {errorText && <p className="pip-error">{errorText}</p>}
     </div>
   )
 }
