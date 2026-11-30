@@ -7,13 +7,15 @@
 ## 功能
 
 - **展示端**：推荐页（海报叠层 + 继续观看 + 分类轨道 + 最新收录）、找片看（两级分类浏览）、搜索（本地全文 + 在线检索、历史记录）与收藏页，卡片或片名直接打开独立播放窗；卡片右上角可收藏。
-- **播放窗口**：独立无边框窗口，ArtPlayer + hls.js 播放 m3u8；右侧面板切换剧集 / 简介 / 队列，集名自动解析成集号、日期与「上 / 下 / 加更」等标记，支持线路切换、倍速、画中画、自动连播、续播与原生全屏；观看进度每 10 秒落库，剧集面板标出每集看到哪里，可从上次位置继续或一键从头播放；从搜索结果「连播结果」时按队列往下播。固定深色、跟随主窗口强调色。
+- **播放窗口**：独立无边框窗口，ArtPlayer + hls.js 播放 m3u8；右侧面板切换剧集 / 简介 / 队列，集名自动解析成集号、日期与「上 / 下 / 加更」等标记，支持线路切换、倍速、画中画、自动连播、续播与原生全屏；观看进度每 10 秒落库，剧集面板标出每集看到哪里，可从上次位置继续或一键从头播放；接入系统媒体控制（键盘媒体键、Windows 媒体面板 / macOS 控制中心可播放、暂停、上一集 / 下一集、快进快退）。固定深色、跟随主窗口强调色。
 - **控制台**：概览、站点、分类、采集、进度、视频、推荐、封面、共享、容量、备份、日志十二个分区。
 - **站点与分类**：站点支持 XML / JSON、显示名、备注、在线检索开关与禁用；本地分类支持多级层级、拖动排序与显示隐藏，在线分类可拖拽绑定到本地分类。
 - **采集**：全量 / 增量 / 检索三种模式，可手动、定时（按间隔或每天固定时间）或由在线检索触发；跨站并发 1–4，同一站点串行，暂停后可继续；可选同时缓存详情。
 - **推荐与封面**：海报、分类轨道与搜索推荐分开配置，轨道可选 TOP N 或自定义列表并支持拖动排序；封面可设默认来源、预览同步前后对比并批量重写。
 - **视频库**：按分类、关键词、显示状态筛选；片名 / 备注 / 主演 / 简介 / 封面可人工编辑，也可隐藏或加入推荐位。
 - **局域网影院**：一键把片库发布到局域网，手机或电脑浏览器直接浏览、搜索与播放。
+- **下载与离线缓存**：播放页按集缓存（可多选），下载中心按视频聚合管理；支持多任务并发、单集分片并发、全局限速、暂停 / 断点续传、夜间下载（23:00–07:00 自动开始）、按天数 / 容量自动清理旧缓存、边下边看（下到一部分就能播，播到已下载末尾等后台继续）与转 MP4 分享。
+- **性能与维护**：详情缓存按「保留天数 + 容量上限」LRU 自动清理；数据库版本化迁移，退出时自动 optimize / checkpoint，容量页可手动 VACUUM；日志轮转与「导出诊断信息」。
 - **MCP 服务**：在「设置 › MCP」开启后，Claude、Cursor 等 AI 客户端可通过 Streamable HTTP 管理站点、分类、采集、推荐、共享、备份、网络、下载等 78 项操作；默认只监听本机，监听局域网需设置访问令牌。
 - **数据与备份**：站点、分类、绑定、计划、收藏与观看进度存 SQLite，视频缓存独立存放；支持 JSON 备份、导出、校验与整库恢复（收藏进备份，观看进度是设备本地数据不进备份）。
 - **应用外壳**：无边框窗口与自绘操作栏、托盘、全局快捷键、深浅主题与 9 种强调色、启动偏好（默认首页 / 窗口大小）、系统通知（下载完成 / 收藏更新 / 采集失败）与应用内更新。
@@ -33,24 +35,31 @@ pnpm dev       # 启动开发环境（主进程 / 预加载改动会自动重启
 | ------------------- | --------------------------------------------------------------------------- |
 | `pnpm dev`          | 开发模式，HMR                                                               |
 | `pnpm lint`         | ESLint（`eslint --cache .`）                                                |
+| `pnpm test`         | Vitest 纯逻辑单测（node 环境，不加载 Electron / 不联网）                    |
+| `pnpm test:watch`   | Vitest 监听模式                                                             |
+| `pnpm test:e2e`     | 构建后用 Playwright 跑 Electron 冒烟（启动 / 控制台 / 播放窗三条用例）      |
 | `pnpm typecheck`    | 主进程 / 预加载 + 渲染层两套 tsconfig 类型检查                              |
 | `pnpm build`        | typecheck 后执行 `electron-vite build`，产物在 `out/`                       |
 | `pnpm build:win`    | 出 Windows 安装包（`pnpm build:mac` / `build:linux` 同理）                  |
 | `pnpm build:unpack` | 只出免安装目录（`dist/win-unpacked`、`dist/mac`、`dist/linux-unpacked` 等） |
 | `pnpm format`       | Prettier 格式化                                                             |
 
-没有测试套件；验证门槛是 `pnpm lint && pnpm build`（CI 在 Node 22 / pnpm 12.15.0 上先 lint 再 build）。
+测试只覆盖不依赖 Electron / DOM 的纯逻辑，文件在 `src/main/__tests__/*.test.ts`；Electron 冒烟在 `e2e/`，用 `CINEBOX_USER_DATA` 指向临时目录，不碰真实片库。验证门槛是 `pnpm lint && pnpm test && pnpm build`（CI 在 Node 22 / pnpm 12.15.0 上依次执行），Linux CI 另外用 `xvfb-run` 跑一遍 e2e，Windows / macOS 在发版前手跑 `pnpm test:e2e`。
 
 `build:win` / `build:mac` / `build:linux` 需要在本机对应系统上执行（安装包不能跨平台出）；CI 的 Release 工作流已经按平台拆成四个 job。
 
 ## 目录结构
 
 ```
-src/main        主进程：窗口、托盘、快捷键、站点 / 分类 / 推荐 / 备份存储、视频缓存与采集、局域网服务、MCP 服务、自动更新
+src/main        主进程：入口（index.ts）、窗口 / 托盘 / 快捷键、站点 / 分类 / 推荐 / 备份存储、视频缓存与采集、局域网服务、MCP 服务、自动更新
+src/main/ipc    按域拆分的 IPC handler（app / watch / downloads / system / videos / sites / categories / home / lan / stream）
+src/main/migrations  业务库与缓存库的版本化数据库迁移
+src/shared      IPC 类型与 zod 校验 schema（单一来源，主进程 / 预加载共用）
 src/main/mcp    MCP Streamable HTTP 服务、配置校验与按域分组的工具注册
 src/preload     contextBridge 暴露的 API，渲染层类型见 src/preload/api.d.ts
 src/renderer    React 应用（@renderer/* 指向 src/renderer/src）
 src/lanweb      局域网影院的网页端（纯浏览器 JS，由主进程内联提供）
+e2e             Playwright Electron 冒烟用例
 build/          打包资源：图标源文件与各平台图标
 resources/      运行时窗口 / 托盘图标
 docs/           采集接口、视频缓存、MCP 与播放器调研文档
@@ -58,7 +67,7 @@ out/            electron-vite 产物（git 忽略）
 dist/           electron-builder 产物（git 忽略）
 ```
 
-IPC 接口新增要改三处：主进程 `handleIpc`（内部会同时注册到 `ipcMain`，MCP 工具复用同一份 handler）、`src/preload/index.ts` 的 `ipcRenderer.invoke`、`src/preload/api.d.ts` 里手写的 `Api` 类型。渲染层只允许通过 `window.api` / `window.electron` 访问。
+IPC 接口新增要改三处：`src/shared/ipc.ts`（类型 + zod schema，写入型通道走 `handleIpcValidated` 校验）、`src/preload/index.ts` 的 `ipcRenderer.invoke`、`src/preload/api.d.ts` 里引用的类型别名。主进程 `handleIpc` 内部会同时注册到 `ipcMain`，MCP 工具复用同一份 handler。渲染层只允许通过 `window.api` / `window.electron` 访问。
 
 ## 设置与本地数据
 
@@ -76,6 +85,18 @@ IPC 接口新增要改三处：主进程 `handleIpc`（内部会同时注册到 
 | `collectConcurrency` | 同时采集的站点数，1–4                                               | `2`                    |
 | `autoResume`         | 打开视频时自动续播（普通卡片入口；「继续观看」始终续播）            | `false`                |
 | `notifications`      | 系统通知（下载完成 / 追剧更新 / 采集失败，仅窗口没焦点时）          | `true`                 |
+| `allowAdult`         | 展示端是否显示 18+ 内容（控制台始终可见可管理）                     | `false`                |
+| `downloadPath`       | 下载 / 缓存的保存目录                                               | 系统「下载 / 映盒影院」 |
+| `downloadConcurrency` | 同时下载的任务数（1–5）                                            | `2`                    |
+| `downloadSegmentConcurrency` | 单集内部同时下载的分片数（1–6）                            | `3`                    |
+| `downloadSpeedLimit` | 所有缓存任务的总限速（KB/s，0 = 不限）                              | `0`                    |
+| `downloadCleanupEnabled` | 下载缓存自动清理开关                                            | `false`                |
+| `downloadCleanupDays` | 缓存保留天数（0 = 不限）                                           | `30`                   |
+| `downloadCleanupMaxBytes` | 缓存总容量上限（字节，0 = 不限）                              | `100GB`                |
+| `downloadNightOnly`  | 仅在 23:00–07:00 下载（白天只排队）                                 | `false`                |
+| `detailCacheEnabled` | 详情缓存自动清理开关                                                | `true`                 |
+| `detailCacheMaxBytes` | 详情缓存占用上限（字节，0 = 不限）                                 | `5GB`                  |
+| `detailCacheMaxAgeDays` | 详情保留天数（0 = 不限）                                         | `180`                  |
 | `mcp`                | MCP 服务：`enabled` / `host` / `port` / `token`                     | 关闭，`127.0.0.1:3927` |
 
 - 外观偏好存在渲染层 `localStorage`：`theme`（`system` / `light` / `dark`）与 `accent`（强调色 key）。
