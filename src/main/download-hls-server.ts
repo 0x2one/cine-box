@@ -1,8 +1,9 @@
 import { createReadStream, existsSync, statSync } from 'fs'
 import { createServer } from 'http'
 import type { IncomingMessage, Server, ServerResponse } from 'http'
-import { extname, resolve, sep } from 'path'
+import { extname, join, resolve, sep } from 'path'
 import type { DownloadRecord } from './download-store'
+import { PARTIAL_PLAYLIST_NAME, PLAYLIST_NAME } from './hls-playlist'
 
 /**
  * 本机 HLS 播放服务。
@@ -12,7 +13,9 @@ import type { DownloadRecord } from './download-store'
  * - 只监听 loopback，随机端口，应用退出就关；
  * - 只服务下载记录里登记过的 hls 包（路径里带记录 id）；
  * - 只做 GET，不列目录，拒绝路径穿越；
- * - 播放列表与分片都是普通文件，hls.js 按相对路径取。
+ * - 播放列表与分片都是普通文件，hls.js 按相对路径取；
+ * - 「边下边看」（F-06）：下载中的记录可以取到 `index.partial.m3u8`；
+ *   下载完成、partial 被删掉之后，同一个地址回落到正式 playlist，播放器不会 404。
  */
 
 export interface DownloadHlsServerOptions {
@@ -22,6 +25,11 @@ export interface DownloadHlsServerOptions {
 export interface DownloadHlsServer {
   /** 记录可播时返回本机 playlist 地址；记录不存在 / 文件缺失 / 服务起不来返回 null */
   urlFor: (id: string) => Promise<string | null>
+  /**
+   * 边下边看：只在「正在下载」且 partial playlist 存在时返回本机地址。
+   * 返回的清单里只有连续完成的分片，播放器播到末尾会等后台继续写。
+   */
+  liveUrlFor: (id: string) => Promise<string | null>
   dispose: () => void
 }
 
@@ -82,8 +90,17 @@ export function createDownloadHlsServer(options: DownloadHlsServerOptions): Down
       if (relatives.length === 0) return fail(404)
 
       const root = resolve(record.packageDir)
-      const target = resolve(root, ...relatives)
+      let target = resolve(root, ...relatives)
       if (target === root || !target.startsWith(root + sep)) return fail(404)
+      // 边下边看收尾：下载完成时 partial 被删掉，而正在播的播放器还会按
+      // index.partial.m3u8 刷新一次，这里回落到同目录的正式 playlist，
+      // hls.js 读到 ENDLIST 就自然收尾（不回落的话会连续 404 变成致命错误）
+      if (!existsSync(target) && relatives[relatives.length - 1] === PARTIAL_PLAYLIST_NAME) {
+        const fallback = resolve(root, ...relatives.slice(0, -1), PLAYLIST_NAME)
+        if (fallback !== root && fallback.startsWith(root + sep) && existsSync(fallback)) {
+          target = fallback
+        }
+      }
       if (!existsSync(target)) return fail(404)
       const info = statSync(target)
       if (!info.isFile()) return fail(404)
@@ -135,7 +152,18 @@ export function createDownloadHlsServer(options: DownloadHlsServerOptions): Down
       if (!existsSync(record.path)) return null
       const actualPort = await start()
       if (!actualPort) return null
-      return `http://127.0.0.1:${actualPort}/pkg/${encodeURIComponent(record.id)}/index.m3u8`
+      return `http://127.0.0.1:${actualPort}/pkg/${encodeURIComponent(record.id)}/${PLAYLIST_NAME}`
+    },
+    liveUrlFor: async (id) => {
+      const record = options.findRecord(String(id))
+      if (!record || record.kind !== 'hls' || !record.packageDir) return null
+      // 只有真的在下载、且 partial 已经写出来时才给地址：
+      // 排队中 / 暂停 / 失败都没有可播的分片，给了地址播放器只会空等
+      if (record.status !== 'downloading') return null
+      if (!existsSync(join(record.packageDir, PARTIAL_PLAYLIST_NAME))) return null
+      const actualPort = await start()
+      if (!actualPort) return null
+      return `http://127.0.0.1:${actualPort}/pkg/${encodeURIComponent(record.id)}/${PARTIAL_PLAYLIST_NAME}`
     },
     dispose: () => {
       const current = server

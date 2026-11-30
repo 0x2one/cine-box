@@ -55,6 +55,12 @@ export function clampDownloadSpeedLimit(value: unknown): number {
   return Math.min(Math.floor(parsed), MAX_DOWNLOAD_SPEED_LIMIT)
 }
 
+/**
+ * 夜间下载（F-04）：默认关闭。打开后只有 23:00–07:00 才开始新任务，
+ * 白天入队的任务保持排队；正在下载的任务不打断，跨过 07:00 会继续下完当前集。
+ */
+export const DEFAULT_DOWNLOAD_NIGHT_ONLY = false
+
 /** 单集内部同时下载的分片数：默认 3，最多 6 路（再高容易被站点限流 / 封 IP） */
 export const DEFAULT_DOWNLOAD_SEGMENT_CONCURRENCY = 3
 export const MIN_DOWNLOAD_SEGMENT_CONCURRENCY = 1
@@ -71,6 +77,89 @@ export function clampDownloadSegmentConcurrency(value: unknown): number {
     Math.max(Math.floor(parsed), MIN_DOWNLOAD_SEGMENT_CONCURRENCY),
     MAX_DOWNLOAD_SEGMENT_CONCURRENCY
   )
+}
+
+/**
+ * 下载自动清理（F-03）：默认关闭，打开后按「保留天数 / 总量上限」删最旧的已完成缓存。
+ * 两项阈值都允许 0 = 不限；上限存字节，设置页按 GB 输入。
+ */
+export const DEFAULT_DOWNLOAD_CLEANUP_ENABLED = false
+export const DEFAULT_DOWNLOAD_CLEANUP_DAYS = 30
+export const MAX_DOWNLOAD_CLEANUP_DAYS = 3650
+export const DEFAULT_DOWNLOAD_CLEANUP_MAX_BYTES = 100 * 1024 ** 3
+export const MAX_DOWNLOAD_CLEANUP_MAX_BYTES = 10 * 1024 ** 4
+export const BYTES_PER_GB = 1024 ** 3
+
+/** 把任意输入收敛到 0–3650 天；0 表示不按时间限制，非法值回落默认天数 */
+export function clampDownloadCleanupDays(value: unknown): number {
+  if (value === null || value === undefined || value === '') {
+    return DEFAULT_DOWNLOAD_CLEANUP_DAYS
+  }
+  const parsed = Number(value)
+  if (!Number.isFinite(parsed)) return DEFAULT_DOWNLOAD_CLEANUP_DAYS
+  if (parsed <= 0) return 0
+  return Math.min(Math.floor(parsed), MAX_DOWNLOAD_CLEANUP_DAYS)
+}
+
+/** 把任意输入收敛到 0–10TB；0 表示不按体积限制，非法值回落默认上限 */
+export function clampDownloadCleanupMaxBytes(value: unknown): number {
+  if (value === null || value === undefined || value === '') {
+    return DEFAULT_DOWNLOAD_CLEANUP_MAX_BYTES
+  }
+  const parsed = Number(value)
+  if (!Number.isFinite(parsed)) return DEFAULT_DOWNLOAD_CLEANUP_MAX_BYTES
+  if (parsed <= 0) return 0
+  return Math.min(Math.floor(parsed), MAX_DOWNLOAD_CLEANUP_MAX_BYTES)
+}
+
+/** 自动清理的设置补丁：只覆盖传进来的字段 */
+export interface DownloadCleanupPatch {
+  enabled?: boolean
+  maxAgeDays?: number
+  maxBytes?: number
+}
+
+/**
+ * 详情缓存自动清理（E-08）：默认开启，保留 180 天、总量上限 5GB。
+ * 两项阈值都允许 0 = 不限；上限存字节，设置页按 GB 输入（1–100）。
+ */
+export const DEFAULT_DETAIL_CACHE_ENABLED = true
+export const DEFAULT_DETAIL_CACHE_MAX_AGE_DAYS = 180
+export const MAX_DETAIL_CACHE_MAX_AGE_DAYS = 3650
+export const DEFAULT_DETAIL_CACHE_MAX_BYTES = 5 * 1024 ** 3
+export const MIN_DETAIL_CACHE_MAX_BYTES = 1024 ** 3
+export const MAX_DETAIL_CACHE_MAX_BYTES = 100 * 1024 ** 3
+
+/** 把任意输入收敛到 0–3650 天；0 表示不按时间限制，非法值回落默认天数 */
+export function clampDetailCacheMaxAgeDays(value: unknown): number {
+  if (value === null || value === undefined || value === '') {
+    return DEFAULT_DETAIL_CACHE_MAX_AGE_DAYS
+  }
+  const parsed = Number(value)
+  if (!Number.isFinite(parsed)) return DEFAULT_DETAIL_CACHE_MAX_AGE_DAYS
+  if (parsed <= 0) return 0
+  return Math.min(Math.floor(parsed), MAX_DETAIL_CACHE_MAX_AGE_DAYS)
+}
+
+/** 把任意输入收敛到 0 或 1–100GB；0 表示不按体积限制，非法值回落默认上限 */
+export function clampDetailCacheMaxBytes(value: unknown): number {
+  if (value === null || value === undefined || value === '') {
+    return DEFAULT_DETAIL_CACHE_MAX_BYTES
+  }
+  const parsed = Number(value)
+  if (!Number.isFinite(parsed)) return DEFAULT_DETAIL_CACHE_MAX_BYTES
+  if (parsed <= 0) return 0
+  return Math.min(
+    Math.max(Math.floor(parsed), MIN_DETAIL_CACHE_MAX_BYTES),
+    MAX_DETAIL_CACHE_MAX_BYTES
+  )
+}
+
+/** 详情缓存自动清理的设置补丁：只覆盖传进来的字段 */
+export interface DetailCacheLimitsPatch {
+  enabled?: boolean
+  maxBytes?: number
+  maxAgeDays?: number
 }
 
 /**
@@ -115,6 +204,20 @@ export interface AppSettings {
   downloadSegmentConcurrency: number
   /** 下载限速（KB/s，0 = 不限）：所有缓存任务共用一个令牌桶 */
   downloadSpeedLimit: number
+  /** 仅在夜间下载（23:00–07:00，默认关）：窗口外只排队，到点由引擎自己唤醒 */
+  downloadNightOnly: boolean
+  /** 下载自动清理开关（默认关）：打开后按下面两项阈值删最旧的已完成缓存 */
+  downloadCleanupEnabled: boolean
+  /** 缓存保留天数（0 = 不限） */
+  downloadCleanupDays: number
+  /** 缓存总容量上限（字节，0 = 不限） */
+  downloadCleanupMaxBytes: number
+  /** 详情缓存自动清理开关（默认开）：打开后按下面两项阈值删最久没读过的详情 */
+  detailCacheEnabled: boolean
+  /** 详情缓存总容量上限（字节，0 = 不限） */
+  detailCacheMaxBytes: number
+  /** 详情缓存保留天数（0 = 不限） */
+  detailCacheMaxAgeDays: number
   /** 网络代理：禁用 / 系统代理 / 自定义（HTTP、SOCKS5，可选身份验证） */
   network: NetworkSettings
   /** MCP HTTP 服务：开关、监听地址 / 端口、访问令牌 */
@@ -144,6 +247,13 @@ interface StoreFile {
   downloadConcurrency?: number
   downloadSegmentConcurrency?: number
   downloadSpeedLimit?: number
+  downloadNightOnly?: boolean
+  downloadCleanupEnabled?: boolean
+  downloadCleanupDays?: number
+  downloadCleanupMaxBytes?: number
+  detailCacheEnabled?: boolean
+  detailCacheMaxBytes?: number
+  detailCacheMaxAgeDays?: number
   network?: Partial<NetworkSettings>
   mcp?: Partial<McpSettings>
   autoResume?: boolean
@@ -166,6 +276,13 @@ const DEFAULTS: AppSettings = {
   downloadConcurrency: DEFAULT_DOWNLOAD_CONCURRENCY,
   downloadSegmentConcurrency: DEFAULT_DOWNLOAD_SEGMENT_CONCURRENCY,
   downloadSpeedLimit: DEFAULT_DOWNLOAD_SPEED_LIMIT,
+  downloadNightOnly: DEFAULT_DOWNLOAD_NIGHT_ONLY,
+  downloadCleanupEnabled: DEFAULT_DOWNLOAD_CLEANUP_ENABLED,
+  downloadCleanupDays: DEFAULT_DOWNLOAD_CLEANUP_DAYS,
+  downloadCleanupMaxBytes: DEFAULT_DOWNLOAD_CLEANUP_MAX_BYTES,
+  detailCacheEnabled: DEFAULT_DETAIL_CACHE_ENABLED,
+  detailCacheMaxBytes: DEFAULT_DETAIL_CACHE_MAX_BYTES,
+  detailCacheMaxAgeDays: DEFAULT_DETAIL_CACHE_MAX_AGE_DAYS,
   network: { ...DEFAULT_NETWORK_SETTINGS },
   mcp: { ...DEFAULT_MCP_SETTINGS },
   autoResume: false,
@@ -194,6 +311,12 @@ export interface AppSettingsStore {
   setDownloadSegmentConcurrency: (value: number | null) => AppSettings
   /** 全局限速（KB/s，0 = 不限）；立即生效，不打断在下载的任务 */
   setDownloadSpeedLimit: (value: number | null) => AppSettings
+  /** 仅在夜间下载（23:00–07:00）；保存后由下载引擎重排唤醒定时器 */
+  setDownloadNightOnly: (value: boolean) => AppSettings
+  /** 下载自动清理：开关 / 保留天数 / 总量上限；打开后立刻按新阈值跑一次 */
+  setDownloadCleanup: (value: DownloadCleanupPatch | null) => AppSettings
+  /** 详情缓存自动清理：开关 / 总量上限 / 保留天数；保存后由主进程立刻重算一次 */
+  setCacheLimits: (value: DetailCacheLimitsPatch | null) => AppSettings
   /** 网络代理配置；保存后由主进程立刻套用到 Chromium 网络栈 */
   setNetwork: (value: unknown) => AppSettings
   /** MCP 服务配置；由 MCP 控制器校验后再调用 */
@@ -258,6 +381,22 @@ export function createAppSettingsStore(): AppSettingsStore {
           data?.downloadSegmentConcurrency
         ),
         downloadSpeedLimit: clampDownloadSpeedLimit(data?.downloadSpeedLimit),
+        downloadNightOnly:
+          typeof data?.downloadNightOnly === 'boolean'
+            ? data.downloadNightOnly
+            : DEFAULT_DOWNLOAD_NIGHT_ONLY,
+        downloadCleanupEnabled:
+          typeof data?.downloadCleanupEnabled === 'boolean'
+            ? data.downloadCleanupEnabled
+            : DEFAULT_DOWNLOAD_CLEANUP_ENABLED,
+        downloadCleanupDays: clampDownloadCleanupDays(data?.downloadCleanupDays),
+        downloadCleanupMaxBytes: clampDownloadCleanupMaxBytes(data?.downloadCleanupMaxBytes),
+        detailCacheEnabled:
+          typeof data?.detailCacheEnabled === 'boolean'
+            ? data.detailCacheEnabled
+            : DEFAULT_DETAIL_CACHE_ENABLED,
+        detailCacheMaxBytes: clampDetailCacheMaxBytes(data?.detailCacheMaxBytes),
+        detailCacheMaxAgeDays: clampDetailCacheMaxAgeDays(data?.detailCacheMaxAgeDays),
         network: normalizeNetworkSettings(data?.network),
         mcp: normalizeMcpSettings(data?.mcp),
         autoResume: data?.autoResume === true,
@@ -289,6 +428,13 @@ export function createAppSettingsStore(): AppSettingsStore {
       downloadConcurrency: settings.downloadConcurrency,
       downloadSegmentConcurrency: settings.downloadSegmentConcurrency,
       downloadSpeedLimit: settings.downloadSpeedLimit,
+      downloadNightOnly: settings.downloadNightOnly,
+      downloadCleanupEnabled: settings.downloadCleanupEnabled,
+      downloadCleanupDays: settings.downloadCleanupDays,
+      downloadCleanupMaxBytes: settings.downloadCleanupMaxBytes,
+      detailCacheEnabled: settings.detailCacheEnabled,
+      detailCacheMaxBytes: settings.detailCacheMaxBytes,
+      detailCacheMaxAgeDays: settings.detailCacheMaxAgeDays,
       network: settings.network,
       mcp: settings.mcp,
       autoResume: settings.autoResume,
@@ -383,8 +529,49 @@ export function createAppSettingsStore(): AppSettingsStore {
       persist()
       return snapshot()
     },
+    setDownloadNightOnly: (value: boolean) => {
+      settings = { ...settings, downloadNightOnly: Boolean(value) }
+      persist()
+      return snapshot()
+    },
+    setDownloadCleanup: (value: DownloadCleanupPatch | null) => {
+      const patch = value && typeof value === 'object' ? value : {}
+      settings = {
+        ...settings,
+        downloadCleanupEnabled:
+          typeof patch.enabled === 'boolean' ? patch.enabled : settings.downloadCleanupEnabled,
+        downloadCleanupDays:
+          patch.maxAgeDays === undefined
+            ? settings.downloadCleanupDays
+            : clampDownloadCleanupDays(patch.maxAgeDays),
+        downloadCleanupMaxBytes:
+          patch.maxBytes === undefined
+            ? settings.downloadCleanupMaxBytes
+            : clampDownloadCleanupMaxBytes(patch.maxBytes)
+      }
+      persist()
+      return snapshot()
+    },
     setDownloadSegmentConcurrency: (value: number | null) => {
       settings = { ...settings, downloadSegmentConcurrency: clampDownloadSegmentConcurrency(value) }
+      persist()
+      return snapshot()
+    },
+    setCacheLimits: (value: DetailCacheLimitsPatch | null) => {
+      const patch = value && typeof value === 'object' ? value : {}
+      settings = {
+        ...settings,
+        detailCacheEnabled:
+          typeof patch.enabled === 'boolean' ? patch.enabled : settings.detailCacheEnabled,
+        detailCacheMaxBytes:
+          patch.maxBytes === undefined
+            ? settings.detailCacheMaxBytes
+            : clampDetailCacheMaxBytes(patch.maxBytes),
+        detailCacheMaxAgeDays:
+          patch.maxAgeDays === undefined
+            ? settings.detailCacheMaxAgeDays
+            : clampDetailCacheMaxAgeDays(patch.maxAgeDays)
+      }
       persist()
       return snapshot()
     },

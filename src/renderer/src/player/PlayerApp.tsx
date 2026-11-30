@@ -24,7 +24,9 @@ import {
   type PlayerLine
 } from './player-data'
 import { useArtPlayer } from './useArtPlayer'
+import { useMediaSession, type MediaSessionTrack } from './useMediaSession'
 import { useScreenshot, type ScreenshotNotice } from './useScreenshot'
+import { resolveStreamUrl, useStreamUrl } from './stream-url'
 import { useWatchProgress, watchKey } from './useWatchProgress'
 
 const AUTO_NEXT_KEY = 'player-auto-next'
@@ -95,9 +97,18 @@ interface CachedEpisodeEntry {
   progress: number
   /** 当前下载速度（字节 / 秒） */
   speed: number
+  /** 边下边看（F-06）：下载中且已经有可播的 partial playlist */
+  live: boolean
 }
 
 type CacheTone = 'done' | 'active' | 'paused' | 'failed'
+
+/** 缓存 chip：text 之外可以带一个动作（边下边看） */
+interface CacheChipView {
+  tone: CacheTone
+  text: string
+  action?: { label: string; busy: boolean; onClick: () => void }
+}
 
 /**
  * 当前这一集的播放源：选集 / 切线路时先落一次；之后只有「本集缓存刚下完」
@@ -296,6 +307,8 @@ function PlayerSession({
   const [cacheEntries, setCacheEntries] = useState<Map<string, CachedEpisodeEntry>>(new Map())
   const [cacheReady, setCacheReady] = useState(false)
   const [cacheBusy, setCacheBusy] = useState(false)
+  /** 边下边看在取地址 / 切源：按钮期间置灰，避免连点把播放器切来切去 */
+  const [liveBusy, setLiveBusy] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   /** 强制刷新的结果 / 失败原因：详情加载失败的整页状态里没有播放器，不能用 notice */
   const [refreshNote, setRefreshNote] = useState('')
@@ -304,6 +317,8 @@ function PlayerSession({
     key: string
     recordId: string
     url: string
+    /** 这条地址是下载中的 partial playlist（边下边看），不是正式缓存 */
+    live: boolean
   } | null>(null)
   const [cacheBroken, setCacheBroken] = useState<Set<string>>(new Set())
   /** 续播提示：从上次的位置起播后显示「已从 12:34 继续播放」+ 从头播放 */
@@ -323,6 +338,8 @@ function PlayerSession({
   const promoteTriedRef = useRef<Set<string>>(new Set())
   const noticeRef = useRef<(text: string) => void>(() => {})
   const cacheCurrentRef = useRef<() => void>(() => {})
+  /** 边下边看：chip 上的动作按钮先转一手，真正的实现要等播放器 hook 建好 */
+  const livePlayRef = useRef<() => void>(() => {})
   /** 控制条里的「画中画」：openPip 要读播放器的 position()，只能等实例建好后定义，这里转一手 */
   const openPipRef = useRef<() => void>(() => {})
   /** 投屏开始时暂停 / 结束回位用的播放器方法：hook 先建立，播放器创建后再填进来 */
@@ -484,7 +501,8 @@ function PlayerSession({
             recordId: item.recordId,
             status: item.status,
             progress: item.progress,
-            speed: item.speed
+            speed: item.speed,
+            live: item.live
           })
         }
         setCacheEntries(map)
@@ -514,7 +532,8 @@ function PlayerSession({
           recordId: record.id,
           status: record.status,
           progress: record.progress,
-          speed: record.speed
+          speed: record.speed,
+          live: record.live
         })
         return next
       })
@@ -631,7 +650,7 @@ function PlayerSession({
       .then((result) => {
         if (!alive) return
         if (result.ok && result.url) {
-          setLocalUrl({ key, recordId, url: result.url })
+          setLocalUrl({ key, recordId, url: result.url, live: result.mode === 'live' })
           return
         }
         fallback()
@@ -650,19 +669,24 @@ function PlayerSession({
       ? localUrl.url
       : undefined
   const usingCache = decision.mode === 'cache' && Boolean(resolvedLocalUrl)
-  let playUrl: string | undefined
+  /**
+   * 原始播放地址：远程 m3u8 还要再换成主进程的代理地址（E-06），
+   * 本机缓存地址（127.0.0.1）由 useStreamUrl 直接放行，不会再套一层。
+   */
+  let rawPlayUrl: string | undefined
   if (!episode || decision.key !== episodeKey) {
-    playUrl = undefined
+    rawPlayUrl = undefined
   } else if (decision.mode === 'remote') {
-    playUrl = episode.url
+    rawPlayUrl = episode.url
   } else {
-    playUrl = resolvedLocalUrl
+    rawPlayUrl = resolvedLocalUrl
   }
+  const { url: playUrl, fellBack: streamProxyFailed } = useStreamUrl(rawPlayUrl)
   const preparing = phase === 'ready' && !playUrl && !playError
   /** 当前这一集正在画中画里播：本地画面盖黑、分片加载也停着 */
   const pipOpen = Boolean(playUrl && pipUrl === playUrl)
 
-  const cacheChip = useMemo(() => {
+  const cacheChip = useMemo<CacheChipView | null>(() => {
     if (!currentCache) return null
     if (cacheBroken.has(currentCache.recordId)) {
       return { tone: 'failed' as CacheTone, text: '缓存文件缺失' }
@@ -680,11 +704,26 @@ function PlayerSession({
       return { tone: 'failed' as CacheTone, text: '缓存失败' }
     }
     const speed = currentCache.speed > 0 ? ` · ↓ ${formatBytes(currentCache.speed)}/s` : ''
+    // 已经在本机 partial 上播：只报进度，不再给动作
+    if (usingCache && localUrl?.live) {
+      return {
+        tone: 'active' as CacheTone,
+        text: `边下边看 · 已缓存 ${Math.round(currentCache.progress)}%${speed}`
+      }
+    }
+    // 边下边看（F-06）：下载中且已经有连续完成的分片，给一个「边下边看」动作
     return {
       tone: 'active' as CacheTone,
-      text: `正在缓存 ${Math.round(currentCache.progress)}%${speed}`
+      text: `正在缓存 ${Math.round(currentCache.progress)}%${speed}`,
+      action: currentCache.live
+        ? {
+            label: liveBusy ? '起播中…' : '边下边看',
+            busy: liveBusy,
+            onClick: () => livePlayRef.current()
+          }
+        : undefined
     }
-  }, [currentCache, cacheBroken, usingCache])
+  }, [currentCache, cacheBroken, usingCache, localUrl, liveBusy])
 
   const lineCacheStates = useMemo(() => {
     const map = new Map<number, CacheTone>()
@@ -812,6 +851,7 @@ function PlayerSession({
     notice,
     switchSource,
     position,
+    subscribePlaying,
     pause,
     resume,
     seekTo,
@@ -847,6 +887,106 @@ function PlayerSession({
   useEffect(() => {
     noticeRef.current = notice
   }, [notice])
+
+  /**
+   * 边下边看（F-06）：当前集正在缓存且已经有可播的连续分片时，把正在播的流原地切到
+   * 本机 partial playlist。播放器播到已缓存末尾会等后台继续写（hls.js 对没有 ENDLIST
+   * 的清单按直播刷新），下载完再由下面的提升逻辑切到正式 playlist。
+   */
+  const livePlay = useCallback((): void => {
+    if (!episode || !episodeKey || liveBusy) return
+    const entry = currentCache
+    if (!entry || entry.status !== 'downloading' || !entry.live) {
+      noticeRef.current('可播放的分片还没准备好，稍等一下再试')
+      return
+    }
+    const key = episodeKey
+    const recordId = entry.recordId
+    setLiveBusy(true)
+    window.api.downloads
+      .playbackUrl(recordId, 'live')
+      .then(async (result) => {
+        if (!result.ok || !result.url) {
+          noticeRef.current('可播放的分片还没准备好，稍等一下再试')
+          return
+        }
+        if (decisionRef.current.key !== key) return
+        const local = result.url
+        const live = result.mode === 'live'
+        // 回退用的在线地址也要先过代理：webSecurity 恢复后直连远程分片会被 CORS 拦掉
+        const remote = (await resolveStreamUrl(episode.url)).url
+        if (decisionRef.current.key !== key) return
+        const switched = switchSource(local, remote)
+        const next: PlaybackDecision = { key, mode: 'cache', recordId }
+        decisionRef.current = next
+        setLocalUrl({ key, recordId, url: local, live })
+        setDecision(next)
+        if (await switched) {
+          setPlayError('')
+          noticeRef.current(
+            live
+              ? '正在边下边看：播到已缓存的分片末尾会等后台继续下载'
+              : '本集已缓存完，已按当前进度切到本地播放'
+          )
+          return
+        }
+        if (decisionRef.current.key !== key) return
+        // 切不过去就退回在线流，别把「本机地址坏了」变成黑屏
+        const back: PlaybackDecision = { key, mode: 'remote' }
+        decisionRef.current = back
+        setDecision(back)
+        setLocalUrl(null)
+        noticeRef.current('本机缓存播放失败，继续在线播放')
+      })
+      .catch(() => noticeRef.current('边下边看启动失败'))
+      .finally(() => setLiveBusy(false))
+  }, [episode, episodeKey, liveBusy, currentCache, switchSource])
+
+  useEffect(() => {
+    livePlayRef.current = livePlay
+  }, [livePlay])
+
+  /** 边下边看期间下载被暂停 / 取消 / 失败：同一条记录只回退一次 */
+  const liveFallbackRef = useRef<Set<string>>(new Set())
+
+  /**
+   * 边下边看期间下载被暂停 / 取消 / 失败：partial playlist 会被清掉，
+   * 等播放器下一次刷新拿到 404 再报错就晚了，这里主动切回在线流继续看。
+   * 下载完成（done）不在这里处理：由下面「下完切到本机」的提升逻辑负责。
+   */
+  useEffect(() => {
+    if (!episode || !episodeKey || !currentCache) return
+    if (!localUrl || localUrl.key !== episodeKey || !localUrl.live) return
+    if (localUrl.recordId !== currentCache.recordId) return
+    if (currentCache.status === 'downloading' || currentCache.status === 'done') return
+    if (decision.mode !== 'cache') return
+    if (liveFallbackRef.current.has(currentCache.recordId)) return
+    liveFallbackRef.current.add(currentCache.recordId)
+    const recordId = currentCache.recordId
+    // 回退用的在线地址同样先过代理
+    void resolveStreamUrl(episode.url)
+      .then(async (next) => {
+        if (decisionRef.current.key !== episodeKey) return
+        const back: PlaybackDecision = { key: episodeKey, mode: 'remote' }
+        decisionRef.current = back
+        setDecision(back)
+        setLocalUrl((prev) => (prev && prev.recordId === recordId ? null : prev))
+        const switched = await switchSource(next.url, undefined)
+        noticeRef.current(
+          switched ? '缓存已暂停，已切回在线播放' : '缓存已暂停，本机播放已中断，可以重试或换线路'
+        )
+      })
+      .catch(() => {})
+  }, [episode, episodeKey, currentCache, localUrl, decision, switchSource])
+
+  /**
+   * 代理转换失败：已经回退到原始地址，这里补一条提示。
+   * 依赖 playerHost：首次起播时代理先失败、播放器后建好，等实例就绪再提示一次。
+   */
+  useEffect(() => {
+    if (!streamProxyFailed) return
+    noticeRef.current('播放地址代理失败，已回退直连')
+  }, [streamProxyFailed, rawPlayUrl, playerHost])
 
   // 观看进度（A-02 / A-05）：播放中 10 秒一次，暂停 / 切集 / 关窗时补报
   const { rows: watchRows, report: reportWatch } = useWatchProgress({
@@ -986,7 +1126,8 @@ function PlayerSession({
     const previousLine = line
     const previousEpisode = episode
     const previousIndex = episodeIndex
-    const previousUrl = playUrl
+    // 用原始地址比较：playUrl 是代理后的地址，换集判断要按刷新前后拿到的同一个口径
+    const previousUrl = rawPlayUrl
     const localPlayback = decision.mode === 'cache'
     const wasReady = phase === 'ready'
 
@@ -1057,12 +1198,15 @@ function PlayerSession({
         nextEpisode.url !== previousUrl
       ) {
         const expectedKey = cacheKey(resolvedLine.sourceId, resolvedLine.index, nextEpisode.index)
-        void switchSource(nextEpisode.url, undefined, 20_000).then((ok) => {
-          // 等待切换的这几秒里用户可能已经换集 / 切线路，别再用旧线路的错误盖上来
-          if (!ok && decisionRef.current.key === expectedKey) {
-            setPlayError('刷新后的播放地址加载超时，请重试或换线路')
-          }
-        })
+        // 刷新后的地址同样是远程 m3u8：先换成代理入口再切（失败时 switchSource 用原始地址兜底）
+        void resolveStreamUrl(nextEpisode.url)
+          .then((next) => switchSource(next.url, undefined, 20_000))
+          .then((ok) => {
+            // 等待切换的这几秒里用户可能已经换集 / 切线路，别再用旧线路的错误盖上来
+            if (!ok && decisionRef.current.key === expectedKey) {
+              setPlayError('刷新后的播放地址加载超时，请重试或换线路')
+            }
+          })
       }
 
       setDetail(result.video)
@@ -1086,7 +1230,7 @@ function PlayerSession({
     line,
     episode,
     episodeIndex,
-    playUrl,
+    rawPlayUrl,
     decision.mode,
     phase,
     lines.length,
@@ -1098,13 +1242,24 @@ function PlayerSession({
    * - 只认当前这一集，别的集下完不动；一条记录只试一次，失败也不反复折腾。
    * - 进度 / 播放状态 / 倍速由 switchQuality 接上，切不过去就退回在线流继续播。
    * - 已经快播完（剩不到 3 秒）就不切了，省得在结尾闪一下。
+   * - 边下边看（F-06）期间下完也要切一次：partial 会被删掉，虽然本机服务会
+   *   把请求回落到正式 playlist，但换成正式地址后播放器才知道总时长、能拖进度条。
    */
   useEffect(() => {
     if (!episode || !episodeKey || !currentCache) return
     if (currentCache.status !== 'done' || cacheBroken.has(currentCache.recordId)) return
-    // 已经在本机播，或者决策还停在上一集（换集的第一帧）
-    if (decision.mode === 'cache' || decision.key !== episodeKey) return
     const recordId = currentCache.recordId
+    /** 现在播的是这一集的 partial playlist（边下边看），需要换成正式清单 */
+    const playingLive =
+      decision.mode === 'cache' &&
+      decision.key === episodeKey &&
+      decision.recordId === recordId &&
+      localUrl?.key === episodeKey &&
+      localUrl.recordId === recordId &&
+      localUrl.live
+    // 已经在本机播正式清单，或者决策还停在上一集（换集的第一帧）
+    if (decision.mode === 'cache' && !playingLive) return
+    if (decision.key !== episodeKey) return
     if (promoteTriedRef.current.has(recordId)) return
     const now = position()
     if (now && now.duration > 0 && now.duration - now.currentTime <= 3) return
@@ -1119,27 +1274,39 @@ function PlayerSession({
         // 取地址这段时间里用户可能已经换集 / 切线路，这次切换就作废
         if (decisionRef.current.key !== episodeKey) return
         const local = result.url
+        // 回退用的在线地址也要先过代理：webSecurity 恢复后直连远程分片会被 CORS 拦掉
+        const remote = (await resolveStreamUrl(remoteUrl)).url
+        if (decisionRef.current.key !== episodeKey) return
         // 先切播放器（内部同步记下已应用的地址），再让状态跟上：
         // playUrl 变成同一个地址时，useArtPlayer 不会再来一遍从头开始的切换
-        const switched = switchSource(local, remoteUrl)
+        const switched = switchSource(local, remote)
         const next: PlaybackDecision = { key: episodeKey, mode: 'cache', recordId }
         decisionRef.current = next
-        setLocalUrl({ key: episodeKey, recordId, url: local })
+        setLocalUrl({ key: episodeKey, recordId, url: local, live: false })
         setDecision(next)
         if (await switched) {
           // 在线流刚才可能报过「播放失败」，切回本机就把它撤掉
           setPlayError('')
-          noticeRef.current('本集已缓存完，已按当前进度切到本地播放')
+          noticeRef.current(
+            playingLive
+              ? '本集已缓存完，已切到完整缓存继续播放'
+              : '本集已缓存完，已按当前进度切到本地播放'
+          )
           return
         }
         if (decisionRef.current.key !== episodeKey) return
+        if (playingLive) {
+          // 还在播 partial：本机服务会把请求回落到正式 playlist，这里不用退回在线流
+          noticeRef.current('本集已缓存完，继续用边下边看播放')
+          return
+        }
         const back: PlaybackDecision = { key: episodeKey, mode: 'remote' }
         decisionRef.current = back
         setDecision(back)
         noticeRef.current('本机缓存播放失败，继续在线播放')
       })
       .catch(() => {})
-  }, [episode, episodeKey, currentCache, cacheBroken, decision, position, switchSource])
+  }, [episode, episodeKey, currentCache, cacheBroken, decision, localUrl, position, switchSource])
 
   const reload = useCallback(() => {
     setPhase('loading')
@@ -1177,6 +1344,52 @@ function PlayerSession({
     localStorage.setItem(AUTO_NEXT_KEY, value ? '1' : '0')
   }, [])
 
+  /**
+   * 系统媒体控制（C-07）的封面：详情里可能有多个候选封面，只挑第一个 http(s) 远程地址，
+   * 拿不到就不传 artwork（`artwork` 传空数组），系统面板上只显示片名 / 集名。
+   */
+  const mediaArtwork = useMemo(() => {
+    const candidates = [detail?.pic, ...(detail?.picCandidates ?? [])]
+    const remote = candidates.find((url) => /^https?:\/\//i.test(url?.trim() ?? ''))
+    return remote?.trim() || undefined
+  }, [detail])
+
+  /**
+   * 交给系统媒体面板的曲目：title = 片名，artist = 集名（没有集名时退回线路名 / 来源站名），
+   * album 由 hook 固定成「映盒影院」。没有可播的集（加载中 / 整页错误）时给 null，
+   * 媒体卡片和媒体键一起收起来。
+   */
+  const mediaTrack = useMemo<MediaSessionTrack | null>(() => {
+    if (!episodeKey) return null
+    return { title, artist: episodeName || lineLabel, artwork: mediaArtwork }
+  }, [episodeKey, title, episodeName, lineLabel, mediaArtwork])
+
+  /** 媒体键「上一集」：复用剧集面板的切集逻辑，只在本线路里走（第一集时 hook 把 handler 置 null） */
+  const previousEpisode = useCallback(() => {
+    if (episodeIndex <= 0) return
+    selectEpisode(episodeIndex - 1)
+  }, [episodeIndex, selectEpisode])
+
+  /** 媒体键「下一集」：同样复用切集逻辑，最后一集时 hook 把 handler 置 null */
+  const nextEpisode = useCallback(() => {
+    if (!line || episodeIndex + 1 >= line.episodes.length) return
+    selectEpisode(episodeIndex + 1)
+  }, [line, episodeIndex, selectEpisode])
+
+  useMediaSession({
+    track: mediaTrack,
+    hasPrevious: episodeIndex > 0,
+    hasNext: Boolean(line && episodeIndex + 1 < line.episodes.length),
+    onPrevious: previousEpisode,
+    onNext: nextEpisode,
+    onPlay: resume,
+    onPause: pause,
+    onSeek: seekTo,
+    position,
+    playing: controls.playing,
+    subscribePlaying
+  })
+
   const retryPlayback = useCallback(() => {
     setPlayError('')
     retry()
@@ -1213,9 +1426,32 @@ function PlayerSession({
           {!cast.state.active && <PlayerHud host={hudHost} title={title} episode={episodeName} />}
 
           {cacheChip && (
-            <div className={`player-cache-chip is-${cacheChip.tone}`} role="status">
+            <div
+              className={`player-cache-chip is-${cacheChip.tone}${
+                cacheChip.action ? ' is-actionable' : ''
+              }`}
+              role="status"
+            >
               <span className="player-cache-dot" aria-hidden="true" />
               {cacheChip.text}
+              {cacheChip.action && (
+                <button
+                  type="button"
+                  className="player-cache-action"
+                  disabled={cacheChip.action.busy}
+                  onClick={cacheChip.action.onClick}
+                >
+                  {cacheChip.action.label}
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* 代理不可用：已经回退到原始地址，直连可能被 CORS 拦住；提示别静默降级 */}
+          {streamProxyFailed && (
+            <div className="player-cache-chip is-failed is-proxy" role="status">
+              <span className="player-cache-dot" aria-hidden="true" />
+              代理不可用，已回退直连
             </div>
           )}
 
@@ -1454,6 +1690,8 @@ function LocalSession({
     suspend,
     restore,
     position,
+    subscribePlaying,
+    controls,
     hudHost,
     playerHost,
     capture
@@ -1484,6 +1722,48 @@ function LocalSession({
       capture
     }
   }, [pause, resume, suspend, restore, seekTo, position, capture])
+
+  /**
+   * 边下边看（F-06）：下载中心用 partial playlist 起播时，如果这条任务被暂停 / 取消 /
+   * 失败，本机清单会被清掉。这里提前收尾并说明原因，别等 hls.js 刷新到 404 再报错。
+   * 下载完成不在这里处理：本机服务会把请求回落到正式 playlist，继续播即可。
+   */
+  useEffect(() => {
+    const downloadId = payload.downloadId
+    if (!downloadId || !payload.hls || !payload.fileUrl?.includes('index.partial.m3u8')) return
+    return window.api.downloads.onProgress((record) => {
+      if (record.id !== downloadId) return
+      if (record.status === 'downloading' || record.status === 'done') return
+      // suspend = 暂停 + hls.stopLoad()：本机清单已经没了，继续按 TARGETDURATION 刷新
+      // 只会撞一串 404，最后变成「这条线路播放失败」的报错浮层
+      playbackRef.current.suspend()
+      noticeRef.current('缓存已暂停，边下边看结束')
+    })
+  }, [payload.downloadId, payload.hls, payload.fileUrl])
+
+  /**
+   * 系统媒体控制（C-07）：本机文件没有剧集 / 封面，只接播放、暂停、进度和停止；
+   * 上一集 / 下一集在本机文件上没有意义，handler 由 hook 置 null。
+   */
+  const mediaTrack = useMemo<MediaSessionTrack>(
+    () => ({ title, artist: episode || payload.fileName || '本机视频' }),
+    [title, episode, payload.fileName]
+  )
+  /** 本机文件没有上一集 / 下一集：占位回调，hook 不会真的调用它 */
+  const noop = useCallback((): void => {}, [])
+  useMediaSession({
+    track: mediaTrack,
+    hasPrevious: false,
+    hasNext: false,
+    onPrevious: noop,
+    onNext: noop,
+    onPlay: resume,
+    onPause: pause,
+    onSeek: seekTo,
+    position,
+    playing: controls.playing,
+    subscribePlaying
+  })
 
   /** 画中画：本机文件同样自己开窗（原生画中画顶部只有页面来源） */
   const openPip = useCallback((): void => {

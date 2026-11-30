@@ -43,6 +43,29 @@
   color: var(--text-muted);
 }
 
+/* 自动清理标记（F-03）：和速度 / 限速排在同一行的末尾 */
+.downloads-cleanup-flag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.downloads-cleanup-flag .ant-tag {
+  margin-inline-end: 0;
+}
+
+/* 夜间下载标记（F-04）：和速度 / 限速 / 自动清理排在同一行 */
+.downloads-night-flag {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--text-muted);
+}
+
+.downloads-night-flag-label {
+  color: var(--accent);
+}
+
 .downloads-body {
   margin-top: 14px;
 }

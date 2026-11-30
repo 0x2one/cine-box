@@ -3,6 +3,10 @@ import { join } from 'path'
 import { randomUUID } from 'crypto'
 import { net } from 'electron'
 import { downloadHlsPackage, HlsDownloadError, type HlsFetch } from './hls-download'
+import {
+  isNightWindow as defaultIsNightWindow,
+  nextNightStart as defaultNextNightStart
+} from './night-window'
 import { createRateLimiter } from './rate-limit'
 import type { DownloadInput, DownloadRecord, DownloadStore } from './download-store'
 
@@ -13,8 +17,12 @@ import type { DownloadInput, DownloadRecord, DownloadStore } from './download-st
  * - 并发槽位每次填槽都读一次设置（1–5），调小不打断在跑的任务；
  * - 同一集重复提交会去重，失败 / 缺失的记录会重开；
  * - 分片级进度不重写 records.json，只通过 store.update 的 onProgress 推给界面；
- * - 应用退出时中断的任务不在这里收尾，下次启动 init() 统一转失败并清半成品。
+ * - 夜间模式（F-04）下窗口外只排队，到点由引擎自己的定时器唤醒；
+ * - 应用退出时中断的任务不在这里收尾，下次启动 init() 统一收尾。
  */
+
+/** 夜间唤醒定时器多等 1 秒：避免时钟抖动让定时器早于 23:00 触发、又被判成窗口外 */
+const NIGHT_WAKE_MARGIN_MS = 1000
 
 /** 一次入队请求里的一集 */
 export interface DownloadTaskInput {
@@ -36,7 +44,10 @@ export interface DownloadEnqueueResult {
 }
 
 export interface DownloadEngine {
-  /** 启动清理：上次退出时没跑完的下载转失败并删半成品；暂停的保留断点 */
+  /**
+   * 启动清理：上次真正在下载的转失败并保留断点；还在排队的保持 waiting 并重新入队；
+   * 暂停的原样保留。
+   */
   init: () => Promise<void>
   enqueueMany: (inputs: DownloadTaskInput[]) => Promise<DownloadEnqueueResult>
   /** 用记录里保存的地址重试；没有地址 / 状态不允许时返回错误码 */
@@ -49,6 +60,8 @@ export interface DownloadEngine {
   cancel: (id: string) => Promise<void>
   cancelMany: (ids: string[]) => Promise<void>
   wake: () => void
+  /** 夜间模式设置变更后重排唤醒定时器；关掉夜间模式会立刻开始排队中的任务 */
+  refreshSchedule: () => void
   shutdown: () => void
 }
 
@@ -124,11 +137,27 @@ export function createDownloadEngine(options: {
   getSegmentConcurrency: () => number
   /** 全局限速（字节 / 秒，0 = 不限）；每次发令牌时读，调小立刻生效 */
   getSpeedLimit: () => number
+  /** 是否只在夜间（23:00–07:00）下载；每次填槽读一次设置 */
+  getNightOnly: () => boolean
+  /** 判定某个时刻是否在夜间窗口内；默认用 night-window 的纯函数，测试可注入 */
+  isNightWindow?: (now: Date) => boolean
+  /** 下一次窗口开始的毫秒时间戳；默认用 night-window 的纯函数，测试可注入 */
+  nextNightStart?: (now: Date) => number
 }): DownloadEngine {
-  const { store, getConcurrency, getSegmentConcurrency, getSpeedLimit } = options
+  const {
+    store,
+    getConcurrency,
+    getSegmentConcurrency,
+    getSpeedLimit,
+    getNightOnly,
+    isNightWindow = defaultIsNightWindow,
+    nextNightStart = defaultNextNightStart
+  } = options
   const queue: string[] = []
   const active = new Map<string, ActiveTask>()
   let shuttingDown = false
+  /** 夜间唤醒定时器：窗口外只留一个，到点自己 pump，不依赖界面开着 */
+  let nightWakeTimer: NodeJS.Timeout | null = null
 
   // 所有任务共用一个令牌桶：限的是「整机下载总带宽」，不是单个任务
   const limiter = createRateLimiter(getSpeedLimit)
@@ -228,8 +257,40 @@ export function createDownloadEngine(options: {
     active.set(record.id, task)
   }
 
+  function clearNightWake(): void {
+    if (!nightWakeTimer) return
+    clearTimeout(nightWakeTimer)
+    nightWakeTimer = null
+  }
+
+  /**
+   * 排一个「到窗口开始就唤醒」的定时器。
+   *
+   * 只留一个：入队 / wake() / 设置变更都会先清掉旧的再排到最近一次 23:00；
+   * 多等 1 秒余量，避免定时器早于 23:00 触发后又被判成窗口外、白等一天。
+   * 定时器不 unref 的话会拖住 Node 的事件循环，退出时由 shutdown() 主动清掉。
+   */
+  function scheduleNightWake(): void {
+    clearNightWake()
+    const now = new Date()
+    const delay = Math.max(0, nextNightStart(now) - now.getTime()) + NIGHT_WAKE_MARGIN_MS
+    nightWakeTimer = setTimeout(() => {
+      nightWakeTimer = null
+      pump()
+    }, delay)
+    nightWakeTimer.unref()
+  }
+
   function pump(): void {
     if (shuttingDown) return
+    // 夜间模式（F-04）：窗口外只排队，不开始、不报错，只留一个到点唤醒的定时器。
+    // 正在下载的任务默认不打断：跨过 07:00 的当前集继续下完，这里只挡住新任务填槽。
+    if (getNightOnly() && !isNightWindow(new Date())) {
+      scheduleNightWake()
+      return
+    }
+    // 窗口内 / 已关掉夜间模式：不再需要唤醒定时器
+    clearNightWake()
     const limit = Math.max(1, getConcurrency())
     while (active.size < limit && queue.length > 0) {
       const id = queue.shift() as string
@@ -334,18 +395,29 @@ export function createDownloadEngine(options: {
 
   return {
     init: async () => {
+      /** 上次还在排队、没真正开始的记录：保持 waiting，重新进队列 */
+      const resumeIds: string[] = []
       for (const record of store.list()) {
         // 暂停记录保留断点文件，重启后仍可在下载中心继续
         if (record.status === 'paused') continue
-        if (!isActiveStatus(record.status)) continue
-        // 被应用退出打断的下载：转失败但保留已下载分片，重试时从断点继续
-        store.update(
-          record.id,
-          { status: 'failed', error: '应用退出，缓存未完成', speed: 0 },
-          { persist: true }
-        )
+        // 上次真的在下载、被退出 / 崩溃打断的：转失败但保留已下载分片，重试时从断点继续。
+        // 只有 downloading 才算「真正中断」，排队中的任务不能被这条语义误伤。
+        if (record.status === 'downloading') {
+          store.update(
+            record.id,
+            { status: 'failed', error: '应用退出，缓存未完成', speed: 0 },
+            { persist: true }
+          )
+          continue
+        }
+        // 排队中（waiting）的保持原状并重新入队：夜间模式下窗口外的任务本来就该一直排队，
+        // 转失败会让第二天的任务全变成失败；关掉夜间模式时重启后直接接着下。
+        if (record.status === 'waiting') resumeIds.push(record.id)
       }
       store.flush()
+      queue.push(...resumeIds)
+      // 夜间模式窗口外时 pump 只排唤醒定时器，任务继续保持 waiting
+      pump()
     },
 
     enqueueMany: async (inputs) => {
@@ -448,8 +520,15 @@ export function createDownloadEngine(options: {
 
     wake: () => pump(),
 
+    refreshSchedule: () => {
+      // 设置变更：旧定时器按新开关重排；关掉夜间模式时 pump 会立刻把排队任务填进槽位
+      clearNightWake()
+      pump()
+    },
+
     shutdown: () => {
       shuttingDown = true
+      clearNightWake()
       queue.length = 0
       for (const task of active.values()) {
         task.canceled = true

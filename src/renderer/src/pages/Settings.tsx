@@ -997,7 +997,7 @@ function formatShare(size: number, total: number): string {
 }
 
 /**
- * 下载相关设置：存储占用概览 + 保存位置 + 同时下载任务数 + 单集分片并发。
+ * 下载相关设置：存储占用概览 + 保存位置 + 同时下载任务数 + 单集分片并发 + 限速 + 夜间下载。
  * 下载中心页只保留记录列表，这几项单独占一个设置分区，路径可以整行铺开。
  */
 function DownloadPanel(): React.JSX.Element {
@@ -1007,6 +1007,8 @@ function DownloadPanel(): React.JSX.Element {
   const [segmentConcurrency, setSegmentConcurrency] = useState(3)
   /** 全局限速（KB/s，0 = 不限）：输入框先改本地，失焦 / 回车再落盘 */
   const [speedLimit, setSpeedLimit] = useState(0)
+  /** 仅在夜间下载（F-04）：默认关，打开后白天只排队 */
+  const [nightOnly, setNightOnly] = useState(false)
   const [usage, setUsage] = useState<DownloadUsage | null>(null)
   const [loading, setLoading] = useState(true)
   const [picking, setPicking] = useState(false)
@@ -1032,6 +1034,7 @@ function DownloadPanel(): React.JSX.Element {
       setConcurrency(settings.downloadConcurrency)
       setSegmentConcurrency(settings.downloadSegmentConcurrency)
       setSpeedLimit(settings.downloadSpeedLimit)
+      setNightOnly(settings.downloadNightOnly)
       setLoading(false)
     })
     return () => {
@@ -1109,7 +1112,26 @@ function DownloadPanel(): React.JSX.Element {
       .catch(() => message.error('保存下载限速失败'))
   }
 
-  const openDirectory = async (): Promise<void> => {    const result = await window.api.downloads.openFolder()
+  /**
+   * 夜间下载（F-04）：只改设置，主进程保存后让下载引擎重排唤醒定时器；
+   * 关掉开关时排队中的任务会立刻开始。
+   */
+  const changeNightOnly = (value: boolean): void => {
+    setNightOnly(value)
+    void window.api.settings
+      .setDownloadNightOnly(value)
+      .then((saved) => {
+        setNightOnly(saved.downloadNightOnly)
+        message.success(saved.downloadNightOnly ? '已开启夜间下载' : '已关闭夜间下载')
+      })
+      .catch(() => {
+        setNightOnly(!value)
+        message.error('保存夜间下载设置失败')
+      })
+  }
+
+  const openDirectory = async (): Promise<void> => {
+    const result = await window.api.downloads.openFolder()
     if (!result.ok) message.error('打开下载目录失败')
   }
 
@@ -1262,6 +1284,13 @@ function DownloadPanel(): React.JSX.Element {
             onBlur={commitSpeedLimit}
             onPressEnter={commitSpeedLimit}
           />
+        </SettingRow>
+
+        <SettingRow
+          title="仅在夜间下载（23:00–07:00）"
+          description="白天入队的任务只排队、不报错，到 23:00 自动开始；正在下载的任务不会被打断，跨过 07:00 会继续下完当前集"
+        >
+          <Switch checked={nightOnly} loading={loading} onChange={changeNightOnly} />
         </SettingRow>
       </SettingsCard>
     </>
@@ -1500,6 +1529,288 @@ function StoragePanel(): React.JSX.Element {
 
 /* ── 设置页 ── */
 
+/** 设置页里按 GB 输入，主进程存字节 */
+const GIGABYTE = 1024 ** 3
+
+/** 自动清理的上次结果：日期 + 时分，够用且不引 dayjs 依赖 */
+function formatDateTime(iso: string): string {
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return '刚刚'
+  return date.toLocaleString('zh-CN', {
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false
+  })
+}
+
+/**
+ * 下载自动清理（F-03）：默认关闭，打开后按「保留天数 / 总量上限」删最旧的已完成缓存。
+ * 与上面的「清理缓存」（Chromium 临时文件）不是一回事，所以单独一张卡片。
+ */
+function DownloadCleanupCard(): React.JSX.Element {
+  const { message } = App.useApp()
+  const [enabled, setEnabled] = useState(false)
+  const [days, setDays] = useState(30)
+  const [maxGB, setMaxGB] = useState(100)
+  const [loading, setLoading] = useState(true)
+  const [cleaning, setCleaning] = useState(false)
+  const [status, setStatus] = useState<DownloadCleanupStatus | null>(null)
+
+  useEffect(() => {
+    let alive = true
+    void window.api.settings.get().then((settings) => {
+      if (!alive) return
+      setEnabled(settings.downloadCleanupEnabled)
+      setDays(settings.downloadCleanupDays)
+      setMaxGB(settings.downloadCleanupMaxBytes > 0 ? Math.round(settings.downloadCleanupMaxBytes / GIGABYTE) : 0)
+      setLoading(false)
+    })
+    void window.api.downloads
+      .cleanupStatus()
+      .then((value) => {
+        if (alive) setStatus(value)
+      })
+      .catch(() => {})
+    const off = window.api.downloads.onCleanup((result) => {
+      if (!alive) return
+      setStatus((prev) => ({ enabled: prev?.enabled ?? enabled, running: false, last: result }))
+    })
+    return () => {
+      alive = false
+      off()
+    }
+    // 只读一次：enabled 只用来补 onCleanup 缺省值，放进依赖会重复订阅
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  const applySettings = (settings: AppSettings): void => {
+    setEnabled(settings.downloadCleanupEnabled)
+    setDays(settings.downloadCleanupDays)
+    setMaxGB(
+      settings.downloadCleanupMaxBytes > 0 ? Math.round(settings.downloadCleanupMaxBytes / GIGABYTE) : 0
+    )
+  }
+
+  const save = (patch: DownloadCleanupPatch): void => {
+    void window.api.settings
+      .setDownloadCleanup(patch)
+      .then(applySettings)
+      .catch(() => message.error('保存自动清理设置失败'))
+  }
+
+  const toggle = (value: boolean): void => {
+    setEnabled(value)
+    save({ enabled: value })
+  }
+
+  const commitDays = (): void => save({ maxAgeDays: days })
+  const commitMax = (): void => save({ maxBytes: maxGB * GIGABYTE })
+
+  const runNow = async (): Promise<void> => {
+    setCleaning(true)
+    try {
+      const result = await window.api.downloads.runCleanup()
+      setStatus({ enabled, running: false, last: result })
+      if (result.skipped) message.info('自动清理没有开启，先在设置里打开')
+      else if (result.removed > 0) {
+        message.success(`已清理 ${result.removed} 个旧缓存，释放 ${formatBytes(result.freedBytes)}`)
+      } else message.info('没有需要清理的缓存')
+    } catch {
+      message.error('清理失败，请稍后重试')
+    } finally {
+      setCleaning(false)
+    }
+  }
+
+  const last = status?.last ?? null
+  const statusText = last
+    ? `上次清理：${formatDateTime(last.ranAt)} · 删除 ${last.removed} 个${
+        last.skippedPlaying > 0 ? `（跳过 ${last.skippedPlaying} 个正在播放的）` : ''
+      } · 释放 ${formatBytes(last.freedBytes)}`
+    : '还没有跑过清理；启动 5 分钟后与每次缓存完成后会自动检查一次'
+
+  return (
+    <SettingsCard>
+      <SettingRow
+        title="缓存自动清理"
+        description="按保留天数与总容量上限，自动删除最旧的已完成缓存（含导出的 MP4）；正在播放或正在导出的会跳过。默认关闭"
+      >
+        <Switch checked={enabled} loading={loading} onChange={toggle} />
+      </SettingRow>
+      {enabled && (
+        <>
+          <SettingRow
+            title="缓存保留天数"
+            description="超过这个天数的已完成缓存会被清理；填 0 表示不按时间限制"
+          >
+            <InputNumber
+              value={days}
+              min={0}
+              max={3650}
+              precision={0}
+              disabled={loading}
+              style={{ width: 160 }}
+              addonAfter="天"
+              onChange={(value) => setDays(Number(value) || 0)}
+              onBlur={commitDays}
+              onPressEnter={commitDays}
+            />
+          </SettingRow>
+          <SettingRow
+            title="缓存总容量上限"
+            description="所有缓存超过这个体积时，从最旧的已完成缓存开始删到上限以下；填 0 表示不按体积限制"
+          >
+            <InputNumber
+              value={maxGB}
+              min={0}
+              max={10240}
+              precision={0}
+              disabled={loading}
+              style={{ width: 160 }}
+              addonAfter="GB"
+              onChange={(value) => setMaxGB(Number(value) || 0)}
+              onBlur={commitMax}
+              onPressEnter={commitMax}
+            />
+          </SettingRow>
+          <SettingRow stacked title="立即清理一次" description={statusText}>
+            <Button loading={cleaning} onClick={() => void runNow()}>
+              立即清理
+            </Button>
+          </SettingRow>
+        </>
+      )}
+    </SettingsCard>
+  )
+}
+
+/**
+ * 详情缓存自动清理（E-08）：默认开启，按「保留天数 / 总量上限」删最久没有被读取的详情文件。
+ * 正在播放 / 最近 30 分钟播放过的视频会跳过；下一次打开会自动重新抓取详情。
+ */
+function DetailCleanupCard(): React.JSX.Element {
+  const { message } = App.useApp()
+  const [enabled, setEnabled] = useState(true)
+  const [days, setDays] = useState(180)
+  const [maxGB, setMaxGB] = useState(5)
+  const [loading, setLoading] = useState(true)
+  const [status, setStatus] = useState<DetailCleanupStatus | null>(null)
+
+  useEffect(() => {
+    let alive = true
+    void window.api.settings
+      .get()
+      .then((settings) => {
+        if (!alive) return
+        setEnabled(settings.detailCacheEnabled)
+        setDays(settings.detailCacheMaxAgeDays)
+        setMaxGB(
+          settings.detailCacheMaxBytes > 0
+            ? Math.round(settings.detailCacheMaxBytes / GIGABYTE)
+            : 0
+        )
+        setLoading(false)
+      })
+      .catch(() => {
+        if (alive) setLoading(false)
+      })
+    void window.api.videos
+      .detailCleanupStatus()
+      .then((value) => {
+        if (alive) setStatus(value)
+      })
+      .catch(() => {})
+    const off = window.api.videos.onDetailCleanup((result) => {
+      if (!alive) return
+      setStatus((prev) => ({ enabled: prev?.enabled ?? true, running: false, last: result }))
+    })
+    return () => {
+      alive = false
+      off()
+    }
+  }, [])
+
+  const applySettings = (settings: AppSettings): void => {
+    setEnabled(settings.detailCacheEnabled)
+    setDays(settings.detailCacheMaxAgeDays)
+    setMaxGB(
+      settings.detailCacheMaxBytes > 0 ? Math.round(settings.detailCacheMaxBytes / GIGABYTE) : 0
+    )
+  }
+
+  const save = (patch: DetailCleanupPatch): void => {
+    void window.api.settings
+      .setCacheLimits(patch)
+      .then(applySettings)
+      .catch(() => message.error('保存详情缓存设置失败'))
+  }
+
+  const toggle = (value: boolean): void => {
+    setEnabled(value)
+    save({ enabled: value })
+  }
+
+  const commitDays = (): void => save({ maxAgeDays: days })
+  const commitMax = (): void => save({ maxBytes: maxGB * GIGABYTE })
+
+  const last = status?.last ?? null
+  const statusText = !enabled
+    ? '自动清理已关闭；详情文件会一直保留到手动清理'
+    : last
+      ? `上次清理：${formatDateTime(last.ranAt)} · 删除 ${last.removed} 个${
+          last.skippedProtected > 0 ? `（跳过 ${last.skippedProtected} 个正在播放的）` : ''
+        } · 释放 ${formatBytes(last.freedBytes)}`
+      : '还没有跑过清理；启动 5 分钟后与每天会自动检查一次'
+
+  return (
+    <SettingsCard>
+      <SettingRow
+        title="详情缓存自动清理"
+        description="按保留天数与总量上限，自动删除最久没有被读取的详情文件；正在播放或最近 30 分钟播放过的视频会跳过。删除后下次打开会自动重新抓取详情。默认开启"
+      >
+        <Switch checked={enabled} loading={loading} onChange={toggle} />
+      </SettingRow>
+      <SettingRow
+        title="详情缓存上限"
+        description="所有详情文件超过这个体积时，从最久没读过的开始删到上限以下；填 0 表示不按体积限制"
+      >
+        <InputNumber
+          value={maxGB}
+          min={0}
+          max={100}
+          precision={0}
+          disabled={loading}
+          style={{ width: 160 }}
+          addonAfter="GB"
+          onChange={(value) => setMaxGB(Number(value) || 0)}
+          onBlur={commitMax}
+          onPressEnter={commitMax}
+        />
+      </SettingRow>
+      <SettingRow
+        title="详情保留天数"
+        description="超过这个天数没有被读取过的详情会被清理；填 0 表示不按时间限制"
+      >
+        <InputNumber
+          value={days}
+          min={0}
+          max={3650}
+          precision={0}
+          disabled={loading}
+          style={{ width: 160 }}
+          addonAfter="天"
+          onChange={(value) => setDays(Number(value) || 0)}
+          onBlur={commitDays}
+          onPressEnter={commitDays}
+        />
+      </SettingRow>
+      <div className="settings-note">{statusText}</div>
+    </SettingsCard>
+  )
+}
+
 function Settings({ onBack }: { onBack: () => void }): React.JSX.Element {
   const [section, setSection] = useState<SettingsSection>('preferences')
   const meta = SECTION_META[section]
@@ -1547,7 +1858,13 @@ function Settings({ onBack }: { onBack: () => void }): React.JSX.Element {
           {section === 'mcp' && <McpPanel />}
           {section === 'shortcut' && <ShortcutPanel />}
           {section === 'download' && <DownloadPanel />}
-          {section === 'storage' && <StoragePanel />}
+          {section === 'storage' && (
+            <>
+              <StoragePanel />
+              <DownloadCleanupCard />
+              <DetailCleanupCard />
+            </>
+          )}
           {section === 'about' && <AboutPanel />}
         </div>
       </div>

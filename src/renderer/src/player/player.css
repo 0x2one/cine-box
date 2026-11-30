@@ -1468,6 +1468,37 @@ button {
   background: var(--accent);
 }
 
+/* 带动作的 chip（边下边看）要能点：默认整颗 chip 是穿透的，免得挡播放器手势 */
+.player-cache-chip.is-actionable {
+  pointer-events: auto;
+  padding-right: 4px;
+}
+
+/* chip 里的文字按钮：沿用胶囊的配色，只做一颗小小的「边下边看」 */
+.player-cache-action {
+  flex: none;
+  padding: 1px 8px;
+  border: 1px solid color-mix(in srgb, var(--accent) 46%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+  font-size: 11px;
+  line-height: 1.6;
+  cursor: pointer;
+  transition:
+    background 0.15s ease,
+    color 0.15s ease;
+}
+
+.player-cache-action:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 32%, transparent);
+}
+
+.player-cache-action:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
 .player-cache-chip.is-done {
   border-color: color-mix(in srgb, var(--accent) 42%, transparent);
   color: var(--accent);
@@ -1484,6 +1515,11 @@ button {
 
 .player-cache-chip.is-failed .player-cache-dot {
   background: #f0563e;
+}
+
+/* 代理回退提示：压在缓存 chip 下面一行，两个同时出现时不重叠 */
+.player-cache-chip.is-proxy {
+  top: 44px;
 }
 
 .player-cache-chip.is-paused {
@@ -2173,4 +2209,3 @@ button {
 .episode-cell.is-watched {
   color: color-mix(in srgb, var(--text) 78%, transparent);
 }
-

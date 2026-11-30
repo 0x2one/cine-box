@@ -27,7 +27,8 @@ import {
   PlayCircleOutlined,
   ReloadOutlined,
   RightOutlined,
-  StopOutlined
+  StopOutlined,
+  VideoCameraOutlined
 } from '@ant-design/icons'
 import { formatBytes, formatDateTime, formatShortDateTime } from '../utils/format'
 import '../assets/downloads.css'
@@ -356,6 +357,17 @@ function RecordRow({
             播放
           </Button>
         )}
+        {/* 边下边看（F-06）：下载中且已经写出 partial playlist 才出现，播的是本机 live 清单 */}
+        {record.status === 'downloading' && record.live && (
+          <Button
+            size="small"
+            icon={<VideoCameraOutlined />}
+            onClick={() => onPlay(record)}
+            title="不用等整集下完，现在就播已经缓存的部分"
+          >
+            边下边看
+          </Button>
+        )}
         {record.kind === 'hls' &&
           record.status === 'done' &&
           record.exists &&
@@ -488,6 +500,14 @@ function Downloads({ onBack }: { onBack: () => void }): React.JSX.Element {
   const [records, setRecords] = useState<DownloadRecordView[]>([])
   /** 当前限速（KB/s，0 = 不限）：只用于页头提示，设置页负责改 */
   const [speedLimit, setSpeedLimit] = useState(0)
+  /** 自动清理策略（F-03）：页头「自动清理」标记用，设置页负责改 */
+  const [cleanup, setCleanup] = useState<{
+    enabled: boolean
+    maxAgeDays: number
+    maxBytes: number
+  } | null>(null)
+  /** 夜间下载（F-04）：开启时页头提示到 23:00 才开始，设置页负责改 */
+  const [nightOnly, setNightOnly] = useState(false)
   const [loading, setLoading] = useState(true)
   const [filter, setFilter] = useState<DownloadFilter>('all')
   const [refreshing, setRefreshing] = useState(false)
@@ -606,13 +626,20 @@ function Downloads({ onBack }: { onBack: () => void }): React.JSX.Element {
     }
   }
 
-  /** 页头「当前总速度 · 限速」：限速只在进页面时读一次，改了回设置页看 */
+  /** 页头「当前总速度 · 限速」与夜间下载标记：只在进页面时读一次，改了回设置页看 */
   useEffect(() => {
     let alive = true
     void window.api.settings
       .get()
       .then((settings) => {
-        if (alive) setSpeedLimit(settings.downloadSpeedLimit)
+        if (!alive) return
+        setSpeedLimit(settings.downloadSpeedLimit)
+        setNightOnly(settings.downloadNightOnly)
+        setCleanup({
+          enabled: settings.downloadCleanupEnabled,
+          maxAgeDays: settings.downloadCleanupDays,
+          maxBytes: settings.downloadCleanupMaxBytes
+        })
       })
       .catch(() => {})
     return () => {
@@ -635,7 +662,9 @@ function Downloads({ onBack }: { onBack: () => void }): React.JSX.Element {
       const result = await window.api.downloads.play(record.id)
       if (result.ok) return
       if (result.error === 'FILE_MISSING') {
-        message.warning('文件已被删除或移动，可以重新缓存')
+        message.warning(
+          record.live ? '可播放的分片还没准备好，稍等一下再试' : '文件已被删除或移动，可以重新缓存'
+        )
         await loadRecords()
       } else if (result.error === 'ADULT_HIDDEN') {
         message.warning('这条缓存被标记为 18+，先在「设置 › 内容」里打开 18+ 内容再播放')
@@ -946,6 +975,26 @@ function Downloads({ onBack }: { onBack: () => void }): React.JSX.Element {
       <p className="downloads-speed">
         <span>当前总速度 {totalSpeed > 0 ? `${formatBytes(totalSpeed)}/s` : '—'}</span>
         <span>{speedLimit > 0 ? `限速 ${formatBytes(speedLimit * 1024)}/s` : '未限速'}</span>
+        {cleanup?.enabled && (
+          <Tooltip
+            title={`保留 ${
+              cleanup.maxAgeDays > 0 ? `${cleanup.maxAgeDays} 天` : '不限'
+            } · 上限 ${cleanup.maxBytes > 0 ? formatBytes(cleanup.maxBytes) : '不限'}；正在播放 / 导出的缓存会跳过，可在「设置 › 存储」里调整`}
+          >
+            <span className="downloads-cleanup-flag">
+              <Tag color="blue">自动清理</Tag>
+              {cleanup.maxAgeDays > 0 ? `保留 ${cleanup.maxAgeDays} 天` : '不限保留天数'}
+              {cleanup.maxBytes > 0 ? ` · 上限 ${formatBytes(cleanup.maxBytes)}` : ''}
+            </span>
+          </Tooltip>
+        )}
+        {nightOnly && (
+          <Tooltip title="白天入队的任务只排队，到 23:00 自动开始；正在下载的任务不会被打断，跨过 07:00 会继续下完当前集">
+            <span className="downloads-night-flag">
+              <span className="downloads-night-flag-label">夜间下载</span>：23:00–07:00 开始
+            </span>
+          </Tooltip>
+        )}
       </p>
 
       <div className="downloads-body">

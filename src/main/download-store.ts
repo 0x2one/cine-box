@@ -10,6 +10,7 @@ import {
 } from 'fs'
 import { basename, dirname, isAbsolute, join, resolve } from 'path'
 import { randomUUID } from 'crypto'
+import { PARTIAL_PLAYLIST_NAME } from './hls-playlist'
 
 /**
  * 下载中心的数据层。
@@ -110,6 +111,8 @@ export interface DownloadRecordView extends DownloadRecord {
   size: number
   /** 导出的 MP4 是否还在原路径 */
   mp4Exists: boolean
+  /** 边下边看（F-06）：正在下载且已经写出 partial playlist，可以现在就播 */
+  live: boolean
 }
 
 export interface DownloadInput {
@@ -406,7 +409,12 @@ export function createDownloadStore(options: {
         ...record,
         exists: existsSync(record.path),
         size: record.totalBytes > 0 ? record.totalBytes : record.receivedBytes,
-        mp4Exists
+        mp4Exists,
+        // 边下边看：只有下载中才可能，且 partial 必须真的在（排队 / 暂停 / 失败都没有）
+        live:
+          record.status === 'downloading' &&
+          Boolean(record.packageDir) &&
+          existsSync(join(record.packageDir, PARTIAL_PLAYLIST_NAME))
       }
     }
     try {
@@ -415,10 +423,11 @@ export function createDownloadStore(options: {
         ...record,
         exists: info.isFile(),
         size: info.isFile() ? info.size : 0,
-        mp4Exists
+        mp4Exists,
+        live: false
       }
     } catch {
-      return { ...record, exists: false, size: 0, mp4Exists }
+      return { ...record, exists: false, size: 0, mp4Exists, live: false }
     }
   }
 

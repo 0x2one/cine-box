@@ -1,7 +1,3 @@
-import { randomUUID } from 'crypto'
-import { promises as fsp } from 'fs'
-import { extname, join } from 'path'
-
 /**
  * HLS 点播流下载：把 master / media playlist、分片、密钥和 init 分片落成
  * 一份自包含的本地 HLS 包，playlist 里的地址全部改写成本地相对文件名。
@@ -9,7 +5,35 @@ import { extname, join } from 'path'
  * 这里不 import electron，`fetch` 由调用方注入：
  * 生产环境用 `net.fetch`（走 Chromium 网络栈，代理 / 证书行为一致），
  * 冒烟测试用全局 fetch。所有路径都是相对包根目录的正斜杠路径。
+ * playlist 的解析 / 改写等纯逻辑在 `hls-playlist.ts`，由单测直接覆盖。
  */
+
+import { randomUUID } from 'crypto'
+import { promises as fsp } from 'fs'
+import { join } from 'path'
+import {
+  HlsDownloadError,
+  PARTIAL_PLAYLIST_NAME,
+  PLAYLIST_NAME,
+  buildPartialMasterPlaylist,
+  buildPartialMediaPlaylist,
+  contiguousSegmentPrefix,
+  extensionOf,
+  isMasterPlaylist,
+  joinRel,
+  nextPartialFlush,
+  parseAttributes,
+  parseVariants,
+  pickVariant,
+  relativeFrom,
+  replaceUri,
+  resolveUrl,
+  rewriteMasterPlaylist,
+  rewriteMediaPlaylist
+} from './hls-playlist'
+
+export { HlsDownloadError } from './hls-playlist'
+export { PARTIAL_PLAYLIST_NAME } from './hls-playlist'
 
 /** 单个 playlist 文本上限 */
 const MAX_PLAYLIST_BYTES = 8 * 1024 * 1024
@@ -19,6 +43,13 @@ const MAX_RESOURCE_BYTES = 128 * 1024 * 1024
 const MAX_SEGMENTS = 20000
 /** 单个 playlist 内部同时下载多少个分片 */
 const SEGMENT_CONCURRENCY = 3
+/**
+ * 边下边看（F-06）：连续完成多少个分片之后才开始写 partial playlist。
+ * 只按「连续前缀」算，所以这两个分片一定是播放器能直接接着播的。
+ */
+const PARTIAL_MIN_SEGMENTS = 2
+/** partial playlist 的写入节流间隔：分片完成得很密时不必每个都重写一次 */
+const PARTIAL_THROTTLE_MS = 250
 const REQUEST_TIMEOUT = 30_000
 const REQUEST_RETRIES = 2
 const USER_AGENT =
@@ -59,34 +90,6 @@ export interface HlsDownloadResult {
   playlistFile: string
 }
 
-/** 下载失败原因：引擎负责映射成中文提示 */
-export class HlsDownloadError extends Error {
-  code: string
-
-  constructor(code: string, message?: string) {
-    super(message ?? code)
-    this.name = 'HlsDownloadError'
-    this.code = code
-  }
-}
-
-interface SegmentJob {
-  url: string
-  /** `bytes=start-end` 里的值；没有 Range 时为 undefined */
-  range?: string
-  /** 服务器忽略 Range、返回整段时在本地切片 */
-  byteRange?: { start: number; length: number }
-  /** 相对包根目录的输出路径 */
-  rel: string
-}
-
-interface Variant {
-  tagIndex: number
-  uriIndex: number
-  bandwidth: number
-  uri: string
-}
-
 interface DownloadContext {
   dir: string
   fetchImpl: HlsFetch
@@ -115,28 +118,6 @@ function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-function joinRel(dir: string, name: string): string {
-  return dir ? `${dir}/${name}` : name
-}
-
-/** 从当前 playlist 所在目录引用包内目标时的相对路径 */
-function relativeFrom(dirRel: string, targetRel: string): string {
-  const from = dirRel ? dirRel.split('/') : []
-  const target = targetRel.split('/')
-  for (let index = 0; index < from.length; index += 1) {
-    if (target[index] !== from[index]) return targetRel
-  }
-  return target.slice(from.length).join('/')
-}
-
-function resolveUrl(base: string, uri: string): string {
-  try {
-    return new URL(uri, base).toString()
-  } catch {
-    throw new HlsDownloadError('PLAYLIST', `播放地址不合法：${uri.slice(0, 200)}`)
-  }
-}
-
 function originOf(url: string): string {
   try {
     const parsed = new URL(url)
@@ -144,59 +125,6 @@ function originOf(url: string): string {
   } catch {
     return ''
   }
-}
-
-const SEGMENT_EXTENSIONS = new Set(['.ts', '.m4s', '.mp4', '.aac', '.m4a', '.vtt'])
-
-function extensionOf(url: string, fallback: string): string {
-  try {
-    const ext = extname(new URL(url).pathname).toLowerCase()
-    if (SEGMENT_EXTENSIONS.has(ext)) return ext
-  } catch {
-    // 不是标准 URL：用兜底扩展名
-  }
-  return fallback
-}
-
-function segmentExtension(url: string): string {
-  return extensionOf(url, '.ts')
-}
-
-/** 解析 `KEY=VALUE,KEY="VALUE,WITH,COMMAS"` 形式的标签属性 */
-function parseAttributes(input: string): Record<string, string> {
-  const result: Record<string, string> = {}
-  let index = 0
-  while (index < input.length) {
-    while (input[index] === ',' || input[index] === ' ') index += 1
-    const eq = input.indexOf('=', index)
-    if (eq < 0) break
-    const key = input.slice(index, eq).trim().toUpperCase()
-    let value: string
-    let cursor = eq + 1
-    if (input[cursor] === '"') {
-      cursor += 1
-      const start = cursor
-      while (cursor < input.length && input[cursor] !== '"') cursor += 1
-      value = input.slice(start, cursor)
-      cursor += 1
-    } else {
-      const start = cursor
-      while (cursor < input.length && input[cursor] !== ',') cursor += 1
-      value = input.slice(start, cursor).trim()
-    }
-    if (key) result[key] = value
-    while (cursor < input.length && input[cursor] !== ',') cursor += 1
-    index = cursor + 1
-  }
-  return result
-}
-
-function replaceUri(line: string, local: string): string {
-  return line.replace(/URI="[^"]*"/i, `URI="${local}"`)
-}
-
-function dropAttribute(line: string, name: string): string {
-  return line.replace(new RegExp(`,\\s*${name}="[^"]*"`, 'i'), '')
 }
 
 function requestHeaders(url: string, range?: string): Record<string, string> {
@@ -348,6 +276,31 @@ async function cleanTempFiles(dir: string): Promise<void> {
     }
     if (entry.isFile() && /\.tmp(?:-|$)/.test(entry.name)) {
       await fsp.unlink(full).catch(() => {})
+      continue
+    }
+    // 上次运行 / 崩溃留下的 partial playlist 不能当成本次的进度：播放器会读到过期内容
+    if (entry.isFile() && entry.name === PARTIAL_PLAYLIST_NAME) {
+      await fsp.unlink(full).catch(() => {})
+    }
+  }
+}
+
+/** 删掉包里所有 partial playlist（下载完成 / 失败 / 取消 / 暂停时调用） */
+async function removePartialPlaylists(dir: string): Promise<void> {
+  let entries: import('fs').Dirent[]
+  try {
+    entries = await fsp.readdir(dir, { withFileTypes: true })
+  } catch {
+    return
+  }
+  for (const entry of entries) {
+    const full = join(dir, entry.name)
+    if (entry.isDirectory()) {
+      await removePartialPlaylists(full)
+      continue
+    }
+    if (entry.isFile() && entry.name === PARTIAL_PLAYLIST_NAME) {
+      await fsp.unlink(full).catch(() => {})
     }
   }
 }
@@ -369,15 +322,21 @@ async function writeFileRel(ctx: DownloadContext, rel: string, bytes: Uint8Array
   }
 }
 
-async function writePlaylist(
+/**
+ * 把若干行写成一个 playlist 文件（先写 `.tmp-<uuid>` 再 rename）。
+ * 正式 playlist 与 partial playlist 都走这里：播放器随时可能读到它，
+ * 半截文件会被当成「列表里只有几个分片」甚至解析失败。
+ */
+async function writePlaylistFile(
   ctx: DownloadContext,
   dirRel: string,
+  name: string,
   lines: string[]
 ): Promise<string> {
   await ensureDir(ctx, dirRel)
   const text = `${lines.filter((line) => line !== '').join('\n')}\n`
-  const target = join(ctx.dir, ...dirRel.split('/'), 'index.m3u8')
-  const temp = `${target}.tmp`
+  const target = join(ctx.dir, ...dirRel.split('/'), name)
+  const temp = `${target}.tmp-${randomUUID()}`
   await fsp.writeFile(temp, text, 'utf8')
   try {
     await fsp.rename(temp, target)
@@ -386,14 +345,98 @@ async function writePlaylist(
     await fsp.unlink(target).catch(() => {})
     await fsp.rename(temp, target)
   }
-  return joinRel(dirRel, 'index.m3u8')
+  return joinRel(dirRel, name)
+}
+
+async function writePlaylist(
+  ctx: DownloadContext,
+  dirRel: string,
+  lines: string[]
+): Promise<string> {
+  return writePlaylistFile(ctx, dirRel, PLAYLIST_NAME, lines)
+}
+
+/** 边下边看：把「连续完成的分片」增量写成 partial playlist，节流写入 */
+interface PartialPlaylistWriter {
+  /** 某个下标的 分片已经落盘（断点续传里已存在的也算） */
+  complete: (index: number) => void
+  /** 停掉定时器并等最后一次写入落地，之后才能安全删 partial */
+  dispose: () => Promise<void>
+}
+
+function createPartialWriter(
+  ctx: DownloadContext,
+  dirRel: string,
+  lines: string[],
+  onReady?: () => void
+): PartialPlaylistWriter {
+  const done = new Set<number>()
+  /** 从 0 开始的连续完成前缀长度 */
+  let prefix = 0
+  let lastWriteAt = 0
+  let timer: NodeJS.Timeout | null = null
+  /** 串行写：节流定时器与完成回调可能同时触发，后写的不能先落盘 */
+  let chain: Promise<void> = Promise.resolve()
+  let announced = false
+
+  const flush = (): void => {
+    const content = buildPartialMediaPlaylist({ lines, completed: prefix })
+    if (content.length === 0) return
+    chain = chain
+      .then(() => writePlaylistFile(ctx, dirRel, PARTIAL_PLAYLIST_NAME, content))
+      .then(() => {
+        if (announced) return
+        announced = true
+        // 第一条可播的 partial 落盘：master 那一层这时候才写自己的 partial
+        onReady?.()
+      })
+      .catch(() => {})
+  }
+
+  const clearTimer = (): void => {
+    if (!timer) return
+    clearTimeout(timer)
+    timer = null
+  }
+
+  return {
+    complete: (index) => {
+      done.add(index)
+      prefix = contiguousSegmentPrefix(done)
+      // 连续前缀还不够：播放器即使拿到也没东西可播，先不落盘
+      if (prefix < PARTIAL_MIN_SEGMENTS) return
+      const now = Date.now()
+      const plan = nextPartialFlush(now, lastWriteAt, PARTIAL_THROTTLE_MS)
+      if (plan.write) {
+        lastWriteAt = plan.at
+        clearTimer()
+        flush()
+        return
+      }
+      if (timer) return
+      timer = setTimeout(
+        () => {
+          timer = null
+          lastWriteAt = Date.now()
+          flush()
+        },
+        Math.max(0, plan.at - now)
+      )
+      // 只在下一次分片完成前兜底写一次，不拖住进程退出
+      timer.unref?.()
+    },
+    dispose: async () => {
+      clearTimer()
+      await chain.catch(() => {})
+    }
+  }
 }
 
 /** 固定并发的任务池：有一个失败就停止领取新任务 */
 async function runPool<T>(
   items: T[],
   limit: number,
-  worker: (item: T) => Promise<void>
+  worker: (item: T, index: number) => Promise<void>
 ): Promise<void> {
   let next = 0
   let failed: unknown = null
@@ -403,7 +446,7 @@ async function runPool<T>(
       next += 1
       if (index >= items.length) return
       try {
-        await worker(items[index])
+        await worker(items[index], index)
       } catch (error) {
         failed = error
         return
@@ -452,35 +495,6 @@ async function downloadAux(
   return name
 }
 
-function isMasterPlaylist(lines: string[]): boolean {
-  return lines.some((line) => line.trim().toUpperCase().startsWith('#EXT-X-STREAM-INF'))
-}
-
-function parseVariants(lines: string[]): Variant[] {
-  const variants: Variant[] = []
-  for (let index = 0; index < lines.length; index += 1) {
-    if (!lines[index].trim().toUpperCase().startsWith('#EXT-X-STREAM-INF')) continue
-    let uriIndex = index + 1
-    while (
-      uriIndex < lines.length &&
-      (!lines[uriIndex].trim() || lines[uriIndex].trim().startsWith('#'))
-    ) {
-      uriIndex += 1
-    }
-    if (uriIndex >= lines.length) continue
-    const bandwidth = Number(
-      parseAttributes(lines[index].slice(lines[index].indexOf(':') + 1)).BANDWIDTH
-    )
-    variants.push({
-      tagIndex: index,
-      uriIndex,
-      bandwidth: Number.isFinite(bandwidth) ? bandwidth : 0,
-      uri: lines[uriIndex].trim()
-    })
-  }
-  return variants
-}
-
 /** 下载 master 里带 URI 的音轨 / 字幕轨，返回 lineIndex → 改写后的行 */
 async function localizeRenditions(
   ctx: DownloadContext,
@@ -515,40 +529,65 @@ async function localizeMaster(
   url: string,
   dirRel: string,
   lines: string[],
-  depth: number
+  depth: number,
+  onPartialReady?: () => void
 ): Promise<string> {
   const variants = parseVariants(lines)
-  if (variants.length === 0) throw new HlsDownloadError('PLAYLIST', 'master 播放列表里没有码率')
-  const chosen = variants.reduce((best, item) => (item.bandwidth > best.bandwidth ? item : best))
+  const chosen = pickVariant(variants)
+  if (!chosen) throw new HlsDownloadError('PLAYLIST', 'master 播放列表里没有码率')
 
   // 先下音轨 / 字幕（量小），再下视频变体：进度总量尽早确定，视频分片占大头
   const renditionRewrites = await localizeRenditions(ctx, url, dirRel, lines, depth)
+  const variantDir = joinRel(dirRel, 'variant')
+
+  /**
+   * 根目录的 partial master：音轨 / 字幕通常已经下完，正片一出现可播的分片就把它写出来。
+   * 时机放在「正片的第一条可播 partial 落盘之后」，否则播放器会先拿到一份指向
+   * 还不存在的 variant partial 的清单（404 重试会白等）。
+   */
+  let masterPartialWritten = false
+  /** partial master 的写入 promise：回调里赋值，收尾时等它落地 */
+  let masterPartialWrite: Promise<void> = Promise.resolve()
+  const writeMasterPartial = (): void => {
+    if (masterPartialWritten) return
+    masterPartialWritten = true
+    const partialLines = buildPartialMasterPlaylist(
+      rewriteMasterPlaylist({
+        lines,
+        variants,
+        chosen,
+        // 只用来拼 URI：正片 partial 一定落在 variantDir 下
+        variantRel: joinRel(variantDir, PLAYLIST_NAME),
+        dirRel,
+        renditionRewrites
+      })
+    )
+    masterPartialWrite = writePlaylistFile(ctx, dirRel, PARTIAL_PLAYLIST_NAME, partialLines).then(
+      () => {
+        // 变体本身还是 master（嵌套）时，上一层要等这一层先落盘再写自己的 partial
+        onPartialReady?.()
+      }
+    )
+  }
+
   const variantRel = await localizePlaylist(
     ctx,
     resolveUrl(url, chosen.uri),
-    joinRel(dirRel, 'variant'),
-    depth + 1
+    variantDir,
+    depth + 1,
+    writeMasterPartial
   )
+  // 等 partial master 落盘：不然收尾删 partial 之后它才写完，会留下一个过期清单
+  await masterPartialWrite.catch(() => {})
 
-  const skip = new Set<number>()
-  for (const variant of variants) {
-    if (variant === chosen) continue
-    skip.add(variant.tagIndex)
-    skip.add(variant.uriIndex)
-  }
-  const out: string[] = []
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index].trim()
-    if (!line) continue
-    if (line.toUpperCase().startsWith('#EXT-X-I-FRAME-STREAM-INF')) continue
-    if (skip.has(index)) continue
-    if (index === chosen.uriIndex) {
-      out.push(relativeFrom(dirRel, variantRel))
-      continue
-    }
-    const rewrite = renditionRewrites.get(index)
-    out.push(rewrite ?? line)
-  }
+  const out = rewriteMasterPlaylist({
+    lines,
+    variants,
+    chosen,
+    variantRel,
+    dirRel,
+    renditionRewrites
+  })
   return writePlaylist(ctx, dirRel, out)
 }
 
@@ -556,107 +595,59 @@ async function localizeMedia(
   ctx: DownloadContext,
   url: string,
   dirRel: string,
-  lines: string[]
+  lines: string[],
+  onPartialReady?: () => void
 ): Promise<string> {
-  const out: string[] = []
-  const jobs: SegmentJob[] = []
-  let endList = false
-  let segmentIndex = 0
-  let pendingRange: { length: number; offset?: number } | null = null
+  // 解析 / 改写走纯函数（hls-playlist.ts），密钥 / init 的实际下载仍在这里做
+  const rewritten = await rewriteMediaPlaylist({
+    lines,
+    baseUrl: url,
+    dirRel,
+    byteRangeEnds: ctx.byteRangeEnds,
+    localizeAux: (kind, auxUrl) =>
+      downloadAux(ctx, auxUrl, dirRel, kind, kind === 'key' ? '.bin' : '.mp4')
+  })
 
-  for (const rawLine of lines) {
-    const line = rawLine.trim()
-    if (!line) continue
-    if (!line.startsWith('#')) {
-      segmentIndex += 1
-      const absolute = resolveUrl(url, line)
-      const name = `seg-${String(segmentIndex).padStart(6, '0')}${segmentExtension(absolute)}`
-      const job: SegmentJob = { url: absolute, rel: joinRel(dirRel, name) }
-      if (pendingRange) {
-        const start = pendingRange.offset ?? ctx.byteRangeEnds.get(absolute) ?? 0
-        const end = start + pendingRange.length - 1
-        job.range = `${start}-${end}`
-        job.byteRange = { start, length: pendingRange.length }
-        ctx.byteRangeEnds.set(absolute, end + 1)
-        pendingRange = null
-      }
-      jobs.push(job)
-      out.push(name)
-      continue
-    }
-
-    if (line.toUpperCase().startsWith('#EXT-X-ENDLIST')) {
-      endList = true
-      out.push(line)
-      continue
-    }
-    if (line.toUpperCase().startsWith('#EXT-X-BYTERANGE:')) {
-      const value = line.slice(line.indexOf(':') + 1).trim()
-      const [lengthText, offsetText] = value.split('@')
-      const length = Number(lengthText)
-      const offset = offsetText !== undefined ? Number(offsetText) : undefined
-      if (Number.isFinite(length) && length > 0) {
-        pendingRange = {
-          length,
-          offset: Number.isFinite(offset) ? offset : undefined
-        }
-      }
-      continue
-    }
-    if (line.toUpperCase().startsWith('#EXT-X-KEY:')) {
-      const attrs = parseAttributes(line.slice(line.indexOf(':') + 1))
-      const method = (attrs.METHOD ?? '').toUpperCase()
-      if (method === '' || method === 'NONE') {
-        out.push(line)
-        continue
-      }
-      if (method !== 'AES-128') {
-        throw new HlsDownloadError('ENCRYPTED', `不支持的加密方式：${method}`)
-      }
-      if (!attrs.URI) throw new HlsDownloadError('PLAYLIST', '密钥地址缺失')
-      const local = await downloadAux(ctx, resolveUrl(url, attrs.URI), dirRel, 'key', '.bin')
-      out.push(replaceUri(line, local))
-      continue
-    }
-    if (line.toUpperCase().startsWith('#EXT-X-MAP:')) {
-      const attrs = parseAttributes(line.slice(line.indexOf(':') + 1))
-      if (!attrs.URI) throw new HlsDownloadError('PLAYLIST', 'init 分片地址缺失')
-      const local = await downloadAux(ctx, resolveUrl(url, attrs.URI), dirRel, 'init', '.mp4')
-      out.push(dropAttribute(replaceUri(line, local), 'BYTERANGE'))
-      continue
-    }
-    out.push(line)
+  if (!rewritten.endList) throw new HlsDownloadError('LIVE', '直播流不支持缓存')
+  if (rewritten.segments.length === 0) {
+    throw new HlsDownloadError('NO_SEGMENTS', '播放列表里没有分片')
   }
-
-  if (!endList) throw new HlsDownloadError('LIVE', '直播流不支持缓存')
-  if (jobs.length === 0) throw new HlsDownloadError('NO_SEGMENTS', '播放列表里没有分片')
-  ctx.totalSegments += jobs.length
+  ctx.totalSegments += rewritten.segments.length
   if (ctx.totalSegments > MAX_SEGMENTS) {
     throw new HlsDownloadError('TOO_LARGE', '分片数量超过上限')
   }
 
-  await runPool(jobs, ctx.concurrency, async (job) => {
-    throwIfAborted(ctx.signal)
-    // 断点续传：本地已经有这个文件就跳过（文件是 rename 出来的，存在即完整）
-    const existing = await existingFileSize(ctx, job.rel)
-    if (existing !== null) {
+  // 边下边看（F-06）：每完成一个分片就把「连续前缀」写进 partial playlist
+  const partial = createPartialWriter(ctx, dirRel, rewritten.lines, onPartialReady)
+  try {
+    await runPool(rewritten.segments, ctx.concurrency, async (job, index) => {
+      throwIfAborted(ctx.signal)
+      // 断点续传：本地已经有这个文件就跳过（文件是 rename 出来的，存在即完整）
+      const existing = await existingFileSize(ctx, job.rel)
+      if (existing !== null) {
+        ctx.downloaded += 1
+        ctx.receivedBytes += existing
+        reportProgress(ctx)
+        partial.complete(index)
+        return
+      }
+      const { bytes, status } = await fetchResource(ctx, job.url, job.range)
+      let body = bytes
+      if (job.byteRange && status === 200 && bytes.byteLength > job.byteRange.length) {
+        body = bytes.slice(job.byteRange.start, job.byteRange.start + job.byteRange.length)
+      }
+      await writeFileRel(ctx, job.rel, body)
       ctx.downloaded += 1
-      ctx.receivedBytes += existing
+      ctx.receivedBytes += body.byteLength
       reportProgress(ctx)
-      return
-    }
-    const { bytes, status } = await fetchResource(ctx, job.url, job.range)
-    let body = bytes
-    if (job.byteRange && status === 200 && bytes.byteLength > job.byteRange.length) {
-      body = bytes.slice(job.byteRange.start, job.byteRange.start + job.byteRange.length)
-    }
-    await writeFileRel(ctx, job.rel, body)
-    ctx.downloaded += 1
-    ctx.receivedBytes += body.byteLength
-    reportProgress(ctx)
-  })
+      partial.complete(index)
+    })
+  } finally {
+    // 等最后一次 partial 写入落地：之后再删 partial 才不会被迟到的写入复活
+    await partial.dispose()
+  }
 
-  return writePlaylist(ctx, dirRel, out)
+  return writePlaylist(ctx, dirRel, rewritten.lines)
 }
 
 /** 递归本地化一个 playlist；返回值是相对包根目录的 playlist 路径 */
@@ -664,7 +655,8 @@ async function localizePlaylist(
   ctx: DownloadContext,
   url: string,
   dirRel: string,
-  depth: number
+  depth: number,
+  onPartialReady?: () => void
 ): Promise<string> {
   throwIfAborted(ctx.signal)
   if (depth > 3) throw new HlsDownloadError('PLAYLIST', '播放列表嵌套过深')
@@ -681,8 +673,8 @@ async function localizePlaylist(
   const lines = text.split(/\r?\n/)
   // 相对分片要按重定向后的最终地址解析，否则 http → https / 换域名的站会全部 404
   return isMasterPlaylist(lines)
-    ? localizeMaster(ctx, finalUrl, dirRel, lines, depth)
-    : localizeMedia(ctx, finalUrl, dirRel, lines)
+    ? localizeMaster(ctx, finalUrl, dirRel, lines, depth, onPartialReady)
+    : localizeMedia(ctx, finalUrl, dirRel, lines, onPartialReady)
 }
 
 /** 下载一整套 HLS 点播流到 dir；失败时抛出 HlsDownloadError（调用方负责清理目录） */
@@ -709,7 +701,17 @@ export async function downloadHlsPackage(options: HlsDownloadOptions): Promise<H
     byteRangeEnds: new Map(),
     mediaCounters: new Map()
   }
-  const playlistRel = await localizePlaylist(ctx, options.url, '', 0)
+  let playlistRel: string
+  try {
+    playlistRel = await localizePlaylist(ctx, options.url, '', 0)
+  } catch (error) {
+    // 失败 / 取消 / 暂停都不留 partial：resume 时从断点分片重新生成，避免播放器读到过期清单
+    await removePartialPlaylists(options.dir)
+    throw error
+  }
+  // 正式 playlist 已经全部写好，partial 使命结束；删掉之后本机服务会把
+  // index.partial.m3u8 的请求回落到正式 playlist，正在边下边看的播放器不会 404
+  await removePartialPlaylists(options.dir)
   return {
     bytes: ctx.receivedBytes,
     segments: ctx.downloaded,
