@@ -9,14 +9,27 @@ import {
   HeartOutlined,
   HistoryOutlined,
   MinusOutlined,
+  MoreOutlined,
   SearchOutlined,
   SettingOutlined
 } from '@ant-design/icons'
+import { Dropdown } from 'antd'
+import type { MenuProps } from 'antd'
 import DownloadIcon from './DownloadIcon'
 import logoUrl from '../assets/logo.svg'
 import type { AppView } from '../types'
 
 const IS_MAC = window.electron?.process?.platform === 'darwin'
+
+/** 收进「更多」菜单的次级页面：停在其中任意一个时，菜单按钮点亮，指示当前页从哪来 */
+const MENU_VIEWS: ReadonlySet<AppView> = new Set<AppView>([
+  'favorites',
+  'history',
+  'downloads',
+  'console',
+  'settings',
+  'about'
+])
 
 interface TitleBarProps {
   view: AppView
@@ -24,9 +37,9 @@ interface TitleBarProps {
 }
 
 /**
- * 自绘窗口操作栏：左侧 Logo + 标题，右侧 收藏 / 历史 / 下载 / 控制台 / 设置 / 最小化 / 最大化 / 关闭。
- * 「关于」不再放在操作栏，由设置页的「关于」分区承载。
- * macOS 保留原生红绿灯，因此不再重复绘制窗口按钮。
+ * 自绘窗口操作栏：左侧 Logo + 标题，中间 推荐 / 搜索视频 / 找片看，右侧三点图标按钮 + 窗口按钮。
+ * 收藏 / 历史 / 下载 / 控制台 / 设置这些次级入口统一收进三点按钮的下拉：标题栏只剩主次两级，
+ * 菜单项带文字和图标，比一排同尺寸的图标更好认（macOS 保留原生红绿灯，不再重复绘制窗口按钮）。
  */
 function TitleBar({ view, onNavigate }: TitleBarProps): React.JSX.Element {
   const [maximized, setMaximized] = useState(false)
@@ -98,6 +111,31 @@ function TitleBar({ view, onNavigate }: TitleBarProps): React.JSX.Element {
 
   const { minimize, maximize, close } = window.api.windowControls
 
+  /**
+   * 「更多」菜单：内容类入口（收藏 / 历史 / 下载）排在前面，配置类（控制台 / 设置）在分隔线之后。
+   * key 直接复用 AppView，点击即导航；菜单里的文字和图标同时给，不再靠悬停猜图标含义。
+   */
+  const menuItems: MenuProps['items'] = [
+    { key: 'favorites', icon: <HeartOutlined />, label: '收藏' },
+    { key: 'history', icon: <HistoryOutlined />, label: '历史记录' },
+    { key: 'downloads', icon: <DownloadIcon />, label: '下载中心' },
+    { type: 'divider' },
+    { key: 'console', icon: <AppstoreOutlined />, label: '控制台' },
+    { key: 'settings', icon: <SettingOutlined />, label: '设置' }
+  ]
+
+  const handleMenuClick: MenuProps['onClick'] = ({ key }) => {
+    if (
+      key === 'favorites' ||
+      key === 'history' ||
+      key === 'downloads' ||
+      key === 'console' ||
+      key === 'settings'
+    ) {
+      onNavigate(key)
+    }
+  }
+
   return (
     <header className={`titlebar${IS_MAC ? ' titlebar--mac' : ''}`}>
       <button
@@ -156,57 +194,22 @@ function TitleBar({ view, onNavigate }: TitleBarProps): React.JSX.Element {
       </nav>
 
       <div className="titlebar-actions">
-        <button
-          type="button"
-          className={`titlebar-action${view === 'favorites' ? ' is-active' : ''}`}
-          onClick={() => onNavigate('favorites')}
-          title="我的收藏"
-          aria-label="我的收藏"
-          aria-current={view === 'favorites' ? 'page' : undefined}
+        <Dropdown
+          trigger={['click']}
+          placement="bottomRight"
+          classNames={{ root: 'titlebar-menu' }}
+          menu={{ items: menuItems, onClick: handleMenuClick }}
         >
-          <HeartOutlined />
-        </button>
-
-        <button
-          type="button"
-          className={`titlebar-action${view === 'history' ? ' is-active' : ''}`}
-          onClick={() => onNavigate('history')}
-          title="历史记录"
-          aria-label="历史记录"
-          aria-current={view === 'history' ? 'page' : undefined}
-        >
-          <HistoryOutlined />
-        </button>
-
-        <button
-          type="button"
-          className={`titlebar-action${view === 'downloads' ? ' is-active' : ''}`}
-          onClick={() => onNavigate('downloads')}
-          title="下载中心"
-          aria-label="下载中心"
-        >
-          <DownloadIcon />
-        </button>
-
-        <button
-          type="button"
-          className={`titlebar-action${view === 'console' ? ' is-active' : ''}`}
-          onClick={() => onNavigate('console')}
-          title="控制台"
-          aria-label="控制台"
-        >
-          <AppstoreOutlined />
-        </button>
-
-        <button
-          type="button"
-          className={`titlebar-action${view === 'settings' ? ' is-active' : ''}`}
-          onClick={() => onNavigate('settings')}
-          title="设置"
-          aria-label="设置"
-        >
-          <SettingOutlined />
-        </button>
+          <button
+            type="button"
+            className={`titlebar-more${MENU_VIEWS.has(view) ? ' is-active' : ''}`}
+            title="更多功能"
+            aria-label="更多功能"
+            aria-haspopup="menu"
+          >
+            <MoreOutlined />
+          </button>
+        </Dropdown>
 
         {!IS_MAC && (
           <>

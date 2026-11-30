@@ -1304,9 +1304,9 @@ function createWindow(): void {
     const WM_LBUTTONDBLCLK = 0x0203
     const TITLE_BAR_HEIGHT = 44
     const BRAND_ZONE_WIDTH = 150
-    // 右侧操作区：收藏 / 历史 / 下载 / 控制台 / 设置五颗 30px 图标按钮 + 分隔线 + 三个窗口按钮，
-    // 加间距约 318px（改动 TitleBar 的按钮数量时这里要跟着改）
-    const ACTIONS_ZONE_WIDTH = 318
+    // 右侧操作区：一颗三点「更多」图标按钮（收藏 / 历史 / 下载 / 控制台 / 设置 都在下拉里）
+    // + 分隔线 + 三个窗口按钮，加间距约 189px（改动 TitleBar 的操作区布局时这里要跟着改）
+    const ACTIONS_ZONE_WIDTH = 200
     // 与 TitleBar 中间「推荐 / 搜索 / 找片看」胶囊的实际宽度对齐（main.css 的 .titlebar-nav）：
     // 内边距 3+3、边框 1+1、两侧等宽按钮 82×2、搜索框 200、三处间距 6×2
     const CENTER_NAV_WIDTH = 384

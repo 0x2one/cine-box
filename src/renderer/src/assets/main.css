@@ -452,7 +452,10 @@
   -webkit-app-region: no-drag;
 }
 
-.titlebar-action {
+/* 次级入口（收藏 / 历史 / 下载 / 控制台 / 设置）都收进这颗图标按钮：
+   30px 方形按钮、只画三个点，和窗口按钮之间用分隔线分开；
+   停在菜单里的页面时点亮，提示当前页是从这里进去的 */
+.titlebar-more {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -470,19 +473,24 @@
     color 120ms ease;
 }
 
-.titlebar-action .anticon,
-.titlebar-action .titlebar-download-icon {
-  font-size: 14px;
+.titlebar-more .anticon {
+  font-size: 15px;
 }
 
-.titlebar-action:hover {
+.titlebar-more:hover {
   background: var(--surface-muted);
   color: var(--text);
 }
 
-.titlebar-action.is-active {
+.titlebar-more.is-active {
   background: color-mix(in srgb, var(--accent) 12%, transparent);
   color: var(--accent);
+}
+
+/* 「更多」菜单：比 antd 默认宽一点，长片名类的入口（历史记录 / 下载中心）不挤 */
+.titlebar-menu .ant-dropdown-menu {
+  min-width: 152px;
+  padding: 4px;
 }
 
 .titlebar-divider {
@@ -5799,15 +5807,4 @@ body .ant-modal-root .ant-modal-wrap .ant-modal-body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-/* 窄窗口（最小宽度 920px）下标题栏右侧有收藏 / 历史 / 下载 / 控制台 / 设置五颗按钮，
-   把中间的搜索框收窄一点，避免导航胶囊和操作区挤在一起：
-   920px 时胶囊 292px 居中（314–606），操作区从 611 起，正好留 5px 空隙 */
-@media (max-width: 1040px) {
-  .titlebar-search {
-    width: 96px;
-    gap: 6px;
-    padding: 0 9px;
-  }
 }
