@@ -3,6 +3,7 @@ import { existsSync, promises as fs } from 'fs'
 import { dirname, join, resolve, sep } from 'path'
 import { fetchCollectText } from './collect-http'
 import { parseCollectPage, type CollectedVideo } from './video-collect-parser'
+import type { DetailCleanupEntry } from './detail-cleanup'
 import type { Site } from './site-store'
 import type { DetailSourceRow, VideoCacheStore } from './video-cache-store'
 import type {
@@ -62,6 +63,18 @@ export interface VideoDetailCache {
   scan: (fixMissing: boolean) => Promise<VideoCapacityDrift>
   /** 供采集全量替换时按来源删除详情文件 */
   removeSourceFile: (source: DetailSourceRow) => Promise<void>
+  /**
+   * 详情自动清理用：按索引列出现有详情条目。
+   * 体积优先取索引里的 `detail_size`；访问时间缺失时退回文件 mtime。
+   * 文件已经不在的条目也会返回（大小 0），交给执行器顺手把索引重置掉。
+   */
+  listCleanupEntries: () => Promise<DetailCleanupEntry[]>
+  /**
+   * 详情自动清理用：把一批详情文件逐条 rename 到 `videos-trash` 再后台删除。
+   * 返回真正释放的字节数；文件已不在当作成功，单条失败不影响其它条目。
+   * 不改 `removeSourceFile` 的既有行为。
+   */
+  removeSourcesForCleanup: (entries: DetailCleanupEntry[]) => Promise<number>
   /** 采集时预热详情：只抓缺失 / 过期的来源，失败只记索引错误 */
   warm: (sources: DetailSourceRow[]) => Promise<{ cached: number; failed: number }>
   /**
@@ -686,6 +699,80 @@ export function createVideoDetailCache(options: {
     await fs.unlink(target.absolute).catch(() => {})
   }
 
+  /**
+   * 详情自动清理的候选：索引一次查完，体积用 `detail_size`（写盘时记的字节数）；
+   * 只有访问时间缺失 / 体积为 0 的条目才 stat 一次拿 mtime / 真实大小。
+   * 文件已经不在的条目也会返回（大小 0），由清理执行器把索引重置掉。
+   */
+  async function listCleanupEntries(): Promise<DetailCleanupEntry[]> {
+    const rows = store.listDetailEntries()
+    const entries: DetailCleanupEntry[] = []
+    for (let index = 0; index < rows.length; index += 1) {
+      const row = rows[index]
+      const fallback = relativePathOf(row.siteId, row.sourceVideoId)
+      const relative = row.path || fallback
+      const absolute = resolveRelative(relative) ?? resolve(rootDir, fallback)
+      let bytes = row.size
+      let accessedAt = row.accessedAt
+      if (bytes <= 0 || !accessedAt) {
+        const stats = await fs.stat(absolute).catch(() => null)
+        if (stats?.isFile()) {
+          if (bytes <= 0) bytes = stats.size
+          if (!accessedAt) accessedAt = stats.mtime.toISOString()
+        }
+      }
+      entries.push({
+        key: String(row.sourceId),
+        videoId: row.videoId,
+        bytes: Math.max(0, bytes),
+        accessedAt,
+        path: relative
+      })
+      // 几十万条都 stat 一遍也只要几秒，但不能一口气占住主线程
+      if (index % 500 === 499) {
+        await new Promise<void>((resolveLoop) => setImmediate(resolveLoop))
+      }
+    }
+    return entries
+  }
+
+  /**
+   * 详情自动清理：逐条 rename 到回收目录（同一卷上是瞬时的），真正的删除在后台跑。
+   * rename 失败时先看文件是否已经不在（当成功），确实还在就退回原地删除。
+   */
+  async function removeSourcesForCleanup(entries: DetailCleanupEntry[]): Promise<number> {
+    let freedBytes = 0
+    let trashReady = false
+    for (const entry of entries) {
+      const relative = entry.path ?? ''
+      const target = relative ? resolveRelative(relative) : null
+      if (!target) continue
+      const staged = join(trashDir, randomUUID())
+      try {
+        if (!trashReady) {
+          await fs.mkdir(trashDir, { recursive: true })
+          trashReady = true
+        }
+        await fs.rename(target, staged)
+        void fs.rm(staged, { force: true }).catch(() => {})
+        freedBytes += Math.max(0, entry.bytes)
+      } catch {
+        const exists = await fs
+          .stat(target)
+          .then((stats) => stats.isFile())
+          .catch(() => false)
+        if (!exists) continue
+        try {
+          await fs.rm(target, { force: true })
+          freedBytes += Math.max(0, entry.bytes)
+        } catch {
+          // 删不掉就留着；索引仍由清理执行器重置，下次读详情会重新抓取覆盖
+        }
+      }
+    }
+    return freedBytes
+  }
+
   async function scan(fixMissing: boolean): Promise<VideoCapacityDrift> {
     const files = new Set<string>()
     let fileCount = 0
@@ -849,6 +936,8 @@ export function createVideoDetailCache(options: {
     removeAll,
     scan,
     removeSourceFile,
+    listCleanupEntries,
+    removeSourcesForCleanup,
     warm,
     warmFromPage
   }

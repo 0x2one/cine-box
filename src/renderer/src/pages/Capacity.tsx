@@ -30,6 +30,12 @@ function CapacityPanel({ title, desc }: { title: string; desc: string }): React.
   /** 整理数据库（E-09）：确认弹窗 + 进行中状态 */
   const [vacuumOpen, setVacuumOpen] = useState(false)
   const [vacuuming, setVacuuming] = useState(false)
+  /** 详情缓存自动清理（E-08）：状态、阈值与手动清理 */
+  const [detailStatus, setDetailStatus] = useState<DetailCleanupStatus | null>(null)
+  const [detailLimits, setDetailLimits] = useState<{ maxBytes: number; maxAgeDays: number } | null>(
+    null
+  )
+  const [cleaningDetail, setCleaningDetail] = useState(false)
 
   const load = useCallback(async (): Promise<void> => {
     try {
@@ -46,6 +52,37 @@ function CapacityPanel({ title, desc }: { title: string; desc: string }): React.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void load()
   }, [load])
+
+  /** 详情缓存自动清理的状态与阈值：状态来自 cleaning:status，阈值在设置里 */
+  const loadDetailCleanup = useCallback(async (): Promise<void> => {
+    try {
+      const [status, settings] = await Promise.all([
+        window.api.videos.detailCleanupStatus(),
+        window.api.settings.get()
+      ])
+      setDetailStatus(status)
+      setDetailLimits({
+        maxBytes: settings.detailCacheMaxBytes,
+        maxAgeDays: settings.detailCacheMaxAgeDays
+      })
+    } catch {
+      // 读不到清理状态不影响容量页本身
+    }
+  }, [])
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void loadDetailCleanup()
+  }, [loadDetailCleanup])
+
+  // 后台清理跑完（自动 / 手动）：刷新状态与容量占用
+  useEffect(() => {
+    const off = window.api.videos.onDetailCleanup(() => {
+      void loadDetailCleanup()
+      void load()
+    })
+    return off
+  }, [load, loadDetailCleanup])
 
   const sites = capacity?.sites ?? []
   /** 有详情缓存的站点：清理详情的弹窗只列这些，全部站点那一行始终在 */
@@ -106,6 +143,34 @@ function CapacityPanel({ title, desc }: { title: string; desc: string }): React.
       message.error('清理详情缓存失败')
     } finally {
       setClearing(null)
+    }
+  }
+
+  /**
+   * 立即跑一轮详情缓存自动清理（E-08）：按设置里的天数 / 上限删最久没读过的，
+   * 正在播放 / 最近播放过的视频会跳过。跑完刷新状态与容量。
+   */
+  const runDetailCleanup = async (): Promise<void> => {
+    setCleaningDetail(true)
+    try {
+      const result = await window.api.videos.runDetailCleanup()
+      setDetailStatus((prev) => ({
+        enabled: prev?.enabled ?? true,
+        running: false,
+        last: result
+      }))
+      if (result.skipped) {
+        message.info('详情缓存自动清理已关闭，先在设置里打开')
+      } else if (result.removed > 0) {
+        message.success(`已清理 ${result.removed} 个详情缓存，释放 ${formatBytes(result.freedBytes)}`)
+      } else {
+        message.info('没有需要清理的详情缓存')
+      }
+      await load()
+    } catch {
+      message.error('清理详情缓存失败')
+    } finally {
+      setCleaningDetail(false)
     }
   }
 
@@ -306,6 +371,51 @@ function CapacityPanel({ title, desc }: { title: string; desc: string }): React.
               </div>
             </section>
           </div>
+
+          <section className="capacity-drift">
+            <div className="capacity-drift-head">
+              <span>详情缓存自动清理</span>
+              <span className="capacity-drift-time">
+                {detailStatus === null
+                  ? '正在读取状态…'
+                  : detailStatus.enabled
+                    ? detailStatus.running
+                      ? '已开启 · 正在清理…'
+                      : '已开启'
+                    : '已关闭'}
+              </span>
+              <Button
+                size="small"
+                loading={cleaningDetail}
+                disabled={detailStatus?.running === true}
+                style={{ marginLeft: 'auto' }}
+                onClick={() => void runDetailCleanup()}
+              >
+                立即清理
+              </Button>
+            </div>
+            <div className="capacity-drift-grid">
+              <span>
+                上限{' '}
+                {detailLimits && detailLimits.maxBytes > 0
+                  ? formatBytes(detailLimits.maxBytes)
+                  : '不限'}
+              </span>
+              <span>
+                保留{' '}
+                {detailLimits && detailLimits.maxAgeDays > 0
+                  ? `${detailLimits.maxAgeDays} 天`
+                  : '不限'}
+              </span>
+              <span>当前占用 {formatBytes(capacity?.detailBytes ?? 0)}</span>
+              <span>
+                上次清理
+                {detailStatus?.last
+                  ? `：删除 ${detailStatus.last.removed} 个 · 释放 ${formatBytes(detailStatus.last.freedBytes)}`
+                  : '：还没有跑过'}
+              </span>
+            </div>
+          </section>
 
           <div className="capacity-toolbar">
             <Checkbox
