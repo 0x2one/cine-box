@@ -68,19 +68,6 @@ export interface BindingStore {
   close: () => void
 }
 
-const CREATE_TABLE = `
-CREATE TABLE IF NOT EXISTS category_bindings (
-  id TEXT PRIMARY KEY,
-  site_id TEXT NOT NULL REFERENCES sites (id) ON DELETE CASCADE,
-  site_category_id TEXT NOT NULL REFERENCES site_categories (id) ON DELETE CASCADE,
-  video_category_id TEXT NOT NULL REFERENCES video_categories (id) ON DELETE CASCADE,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL,
-  UNIQUE (site_id, site_category_id)
-);
-CREATE INDEX IF NOT EXISTS idx_category_bindings_video ON category_bindings (video_category_id);
-`
-
 const SELECT_SITE_BINDINGS = `
 SELECT sc.id AS site_category_id, b.video_category_id AS video_category_id
 FROM category_bindings AS b
@@ -358,14 +345,8 @@ ORDER BY s.name, sc.name`
   return {
     init: async () => {
       if (db) return
-      const connection = openDatabase(file)
-      try {
-        connection.exec(CREATE_TABLE)
-        db = connection
-      } catch (error) {
-        db = null
-        throw error
-      }
+      // 只取连接：建表 / 建索引已由 migrations/business.ts 在启动时跑过
+      db = openDatabase(file)
     },
     forSite,
     forCategory,

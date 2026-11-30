@@ -30,27 +30,6 @@ export interface CollectScheduleStore {
   markRun: (siteId: string, lastRunAt: string, nextRunAt: string) => void
 }
 
-const CREATE_TABLE = `
-CREATE TABLE IF NOT EXISTS collect_schedules (
-  site_id TEXT PRIMARY KEY REFERENCES sites (id) ON DELETE CASCADE,
-  mode TEXT NOT NULL CHECK (mode IN ('incremental', 'full')),
-  fetch_range TEXT NOT NULL DEFAULT '24h' CHECK (fetch_range IN ('all', '24h', '48h')),
-  timing TEXT NOT NULL DEFAULT 'interval',
-  interval_minutes INTEGER NOT NULL DEFAULT 360 CHECK (interval_minutes >= 5),
-  daily_time TEXT NOT NULL DEFAULT '',
-  enabled INTEGER NOT NULL DEFAULT 1,
-  cache_detail INTEGER NOT NULL DEFAULT 0,
-  resume_on_startup INTEGER NOT NULL DEFAULT 1,
-  page_size INTEGER NOT NULL DEFAULT 0,
-  next_run_at TEXT NOT NULL DEFAULT '',
-  last_run_at TEXT NOT NULL DEFAULT '',
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_collect_schedules_due
-  ON collect_schedules (enabled, next_run_at);
-`
-
 const SELECT_ALL = `
 SELECT site_id, mode, fetch_range, timing, interval_minutes, daily_time, enabled, cache_detail,
        resume_on_startup, page_size, next_run_at, last_run_at, created_at, updated_at
@@ -82,27 +61,6 @@ function rowToSchedule(row: Record<string, unknown>): VideoSchedule {
     lastRunAt: String(row.last_run_at ?? ''),
     createdAt: String(row.created_at ?? ''),
     updatedAt: String(row.updated_at ?? '')
-  }
-}
-
-/** 老库补列：这些字段都是后来加的，按 pragma_table_info 幂等迁移 */
-const LATE_COLUMNS = [
-  { name: 'cache_detail', ddl: 'cache_detail INTEGER NOT NULL DEFAULT 0' },
-  { name: 'timing', ddl: "timing TEXT NOT NULL DEFAULT 'interval'" },
-  { name: 'daily_time', ddl: "daily_time TEXT NOT NULL DEFAULT ''" },
-  { name: 'resume_on_startup', ddl: 'resume_on_startup INTEGER NOT NULL DEFAULT 1' },
-  { name: 'page_size', ddl: 'page_size INTEGER NOT NULL DEFAULT 0' }
-]
-
-function migrate(connection: DatabaseSync): void {
-  const columns = connection.prepare('PRAGMA table_info(collect_schedules)').all() as Record<
-    string,
-    unknown
-  >[]
-  const existing = new Set(columns.map((column) => String(column.name)))
-  for (const column of LATE_COLUMNS) {
-    if (existing.has(column.name)) continue
-    connection.exec(`ALTER TABLE collect_schedules ADD COLUMN ${column.ddl}`)
   }
 }
 
@@ -253,10 +211,8 @@ export function createCollectScheduleStore(file: string): CollectScheduleStore {
   return {
     init: async () => {
       if (db) return
-      const connection = openDatabase(file)
-      connection.exec(CREATE_TABLE)
-      migrate(connection)
-      db = connection
+      // 只取连接：建表 / 建索引已由 migrations/business.ts 在启动时跑过
+      db = openDatabase(file)
     },
     list,
     get,

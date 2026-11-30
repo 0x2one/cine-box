@@ -135,33 +135,6 @@ export interface SiteStore {
 const MAX_NAME = 60
 const MAX_REMARK = 200
 
-const CREATE_TABLE = `
-CREATE TABLE IF NOT EXISTS sites (
-  id TEXT PRIMARY KEY,
-  name TEXT NOT NULL,
-  display TEXT NOT NULL DEFAULT '',
-  address TEXT NOT NULL,
-  format TEXT NOT NULL DEFAULT 'xml',
-  remark TEXT NOT NULL DEFAULT '',
-  online_search INTEGER NOT NULL DEFAULT 0,
-  disabled INTEGER NOT NULL DEFAULT 0,
-  adult INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_sites_created_at ON sites (created_at DESC);
-CREATE TABLE IF NOT EXISTS site_categories (
-  id TEXT PRIMARY KEY,
-  site_id TEXT NOT NULL REFERENCES sites (id) ON DELETE CASCADE,
-  source_id TEXT NOT NULL,
-  name TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL,
-  UNIQUE (site_id, source_id)
-);
-CREATE INDEX IF NOT EXISTS idx_site_categories_site ON site_categories (site_id);
-`
-
 const INSERT_SITE = `
 INSERT INTO sites (id, name, display, address, format, remark, online_search, disabled, adult, created_at, updated_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -333,21 +306,7 @@ function validateSiteInput(
   }
 }
 
-// 后加列：老库补上（新库建表时已经有了），保持迁移幂等
-const LATE_COLUMNS = [
-  { name: 'online_search', ddl: 'online_search INTEGER NOT NULL DEFAULT 0' },
-  { name: 'disabled', ddl: 'disabled INTEGER NOT NULL DEFAULT 0' },
-  { name: 'adult', ddl: 'adult INTEGER NOT NULL DEFAULT 0' }
-]
-
-function migrate(connection: DatabaseSync): void {
-  const columns = connection.prepare('PRAGMA table_info(sites)').all() as Record<string, unknown>[]
-  const existing = new Set(columns.map((column) => String(column.name)))
-  for (const column of LATE_COLUMNS) {
-    if (existing.has(column.name)) continue
-    connection.exec(`ALTER TABLE sites ADD COLUMN ${column.ddl}`)
-  }
-}
+// 表结构由 src/main/migrations/business.ts 统一迁移（index.ts 在 store 初始化前跑）
 
 /** 站点数据存 SQLite，file 为数据库文件绝对路径（与其它模块共用同一个连接） */
 export function createSiteStore(file: string): SiteStore {
@@ -428,15 +387,8 @@ export function createSiteStore(file: string): SiteStore {
   return {
     init: async () => {
       if (db) return
-      const connection = openDatabase(file)
-      try {
-        connection.exec(CREATE_TABLE)
-        migrate(connection)
-        db = connection
-      } catch (error) {
-        db = null
-        throw error
-      }
+      // 只取连接：建表 / 补列已由 migrations/business.ts 在启动时跑过
+      db = openDatabase(file)
     },
     list: listSites,
     add: (input) => {

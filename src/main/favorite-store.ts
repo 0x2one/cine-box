@@ -66,20 +66,6 @@ export interface FavoriteStore {
   rebind: (entries: { videoKey: string; videoId: number }[]) => void
 }
 
-const CREATE_SCHEMA = `
-CREATE TABLE IF NOT EXISTS favorites (
-  video_key TEXT PRIMARY KEY,
-  video_id INTEGER NOT NULL,
-  name TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  seen_episode_count INTEGER NOT NULL DEFAULT 0,
-  seen_source_count INTEGER NOT NULL DEFAULT 0,
-  has_update INTEGER NOT NULL DEFAULT 0,
-  last_update_at TEXT NOT NULL DEFAULT ''
-);
-CREATE INDEX IF NOT EXISTS idx_favorites_created ON favorites (created_at DESC);
-`
-
 const SELECT_COLUMNS = `
 SELECT video_key, video_id, name, created_at, seen_episode_count, seen_source_count,
        has_update, last_update_at
@@ -328,14 +314,8 @@ export function createFavoriteStore(
   return {
     init: async () => {
       if (db) return
-      const connection = openDatabase(file)
-      try {
-        connection.exec(CREATE_SCHEMA)
-        db = connection
-      } catch (error) {
-        db = null
-        throw error
-      }
+      // 只取连接：建表 / 建索引已由 migrations/business.ts 在启动时跑过
+      db = openDatabase(file)
     },
     close: () => {
       closeDatabase(file)

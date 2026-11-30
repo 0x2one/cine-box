@@ -66,27 +66,6 @@ export interface CategoryStore {
 
 const MAX_NAME = 40
 
-const CREATE_TABLE = `
-CREATE TABLE IF NOT EXISTS video_categories (
-  id TEXT PRIMARY KEY,
-  parent_id TEXT REFERENCES video_categories (id) ON DELETE CASCADE,
-  name TEXT NOT NULL,
-  sort_order INTEGER NOT NULL DEFAULT 0,
-  visible INTEGER NOT NULL DEFAULT 1,
-  adult INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_video_categories_parent ON video_categories (parent_id, sort_order);
-`
-
-/** 旧库没有 visible 列，启动时补上；已有分类默认显示 */
-const ADD_VISIBLE_COLUMN =
-  'ALTER TABLE video_categories ADD COLUMN visible INTEGER NOT NULL DEFAULT 1'
-
-/** 旧库没有 adult 列，启动时补上；已有分类默认不是 18+ */
-const ADD_ADULT_COLUMN = 'ALTER TABLE video_categories ADD COLUMN adult INTEGER NOT NULL DEFAULT 0'
-
 const SELECT_ALL = `
 SELECT id, parent_id, name, sort_order, visible, adult, created_at, updated_at
 FROM video_categories
@@ -386,21 +365,8 @@ export function createCategoryStore(file: string): CategoryStore {
   return {
     init: async () => {
       if (db) return
-      const connection = openDatabase(file)
-      try {
-        connection.exec(CREATE_TABLE)
-        // 旧库的建表语句不会补列，这里单独迁移一次
-        const columns = connection
-          .prepare("SELECT name FROM pragma_table_info('video_categories')")
-          .all()
-          .map((row) => String((row as Record<string, unknown>).name ?? ''))
-        if (!columns.includes('visible')) connection.exec(ADD_VISIBLE_COLUMN)
-        if (!columns.includes('adult')) connection.exec(ADD_ADULT_COLUMN)
-        db = connection
-      } catch (error) {
-        db = null
-        throw error
-      }
+      // 只取连接：建表 / 补列已由 migrations/business.ts 在启动时跑过
+      db = openDatabase(file)
     },
     list: queryAll,
     subtreeIds,

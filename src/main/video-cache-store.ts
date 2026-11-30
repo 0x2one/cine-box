@@ -1,6 +1,8 @@
 import { existsSync, rmSync, statSync } from 'node:fs'
 import type { DatabaseSync } from 'node:sqlite'
 import { closeDatabase, inTransaction, openDatabase } from './database'
+import { runMigrations } from './migrations'
+import { VIDEO_CACHE_MIGRATIONS } from './migrations/video-cache'
 import type { CollectedVideo } from './video-collect-parser'
 import { makeExcerpt, makeFtsQuery, makeNameKey, makeSearchText, truncate } from './video-text'
 import { picCandidates, resolvePic, type PicSource } from './video-pic'
@@ -117,6 +119,21 @@ export interface DetailIndexPatch {
   detailStale?: boolean
   detailError?: string
   detailHash?: string
+}
+
+/** 详情自动清理的候选行：只读查询，不加载详情正文 */
+export interface DetailCacheEntryRow {
+  /** video_sources.id，也是清理时重置索引的主键 */
+  sourceId: number
+  siteId: string
+  sourceVideoId: string
+  videoId: number
+  /** 索引里的相对路径；老数据可能为空，由详情缓存按 siteId/sourceVideoId 推导 */
+  path: string
+  /** detail_accessed_at；可能为空，调用方用文件 mtime 兜底 */
+  accessedAt: string
+  /** detail_size：详情写入时记下的字节数 */
+  size: number
 }
 
 export interface VideoCacheStore {
@@ -259,6 +276,11 @@ export interface VideoCacheStore {
   clearDetailIndex: (sourceId: number) => void
   resetDetailIndex: (siteId?: string) => number
   listIndexedDetailSources: (siteId?: string) => { id: number; siteId: string; path: string }[]
+  /**
+   * 详情自动清理的候选：只读一次 `video_sources`，取有详情缓存的行。
+   * 走 `detail_cached_at <> ''` 的部分索引；清理后该列会被清空，同一批条目不会每天被重复选中。
+   */
+  listDetailEntries: () => DetailCacheEntryRow[]
 }
 
 const CREATE_SCHEMA = `
@@ -915,109 +937,13 @@ export function createVideoCacheStore(
   }
 
   /**
-   * `collect_progress.mode` 的 CHECK 是建表时写死的，后来新增的 `search` 模式
-   * 在 SQLite 里没法用 ALTER 改，只能重建一次表（行数很少，几毫秒）。
-   * 迁移幂等：建表语句里已经包含 search 就跳过。
+   * 建表 DDL 仍在这里：新库先建好表，再跑版本化迁移（老库的结构升级全部搬到
+   * `migrations/video-cache.ts`，不再在 init() 里按列名无条件 ALTER）。
    */
-  function migrateProgressMode(connection: DatabaseSync): void {
-    const row = connection
-      .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'collect_progress'")
-      .get() as Record<string, unknown> | undefined
-    const sql = text(row?.sql)
-    if (!sql || sql.includes("'search'")) return
-    inTransaction(connection, (tx) => {
-      tx.exec('DROP TABLE IF EXISTS collect_progress_next')
-      tx.exec(`
-CREATE TABLE collect_progress_next (
-  id TEXT PRIMARY KEY,
-  site_id TEXT NOT NULL,
-  mode TEXT NOT NULL CHECK (mode IN ('incremental', 'full', 'search')),
-  fetch_range TEXT NOT NULL DEFAULT 'all' CHECK (fetch_range IN ('all', '24h', '48h')),
-  status TEXT NOT NULL DEFAULT 'idle'
-    CHECK (status IN ('idle', 'queued', 'running', 'paused', 'replacing', 'done', 'error')),
-  page INTEGER NOT NULL DEFAULT 0,
-  page_count INTEGER NOT NULL DEFAULT 0,
-  record_count INTEGER NOT NULL DEFAULT 0,
-  page_size INTEGER NOT NULL DEFAULT 0,
-  fetched INTEGER NOT NULL DEFAULT 0,
-  inserted INTEGER NOT NULL DEFAULT 0,
-  updated INTEGER NOT NULL DEFAULT 0,
-  failed INTEGER NOT NULL DEFAULT 0,
-  deleted INTEGER NOT NULL DEFAULT 0,
-  error TEXT NOT NULL DEFAULT '',
-  started_at TEXT NOT NULL DEFAULT '',
-  finished_at TEXT NOT NULL DEFAULT '',
-  updated_at TEXT NOT NULL,
-  interrupted INTEGER NOT NULL DEFAULT 0,
-  UNIQUE (site_id, mode, fetch_range)
-)`)
-      tx.exec(`
-INSERT INTO collect_progress_next
-  (id, site_id, mode, fetch_range, status, page, page_count, record_count, page_size,
-   fetched, inserted, updated, failed, deleted, error, started_at, finished_at, updated_at)
-SELECT id, site_id, mode, fetch_range, status, page, page_count, record_count, page_size,
-       fetched, inserted, updated, failed, deleted, error, started_at, finished_at, updated_at
-FROM collect_progress`)
-      tx.exec('DROP TABLE collect_progress')
-      tx.exec('ALTER TABLE collect_progress_next RENAME TO collect_progress')
-      tx.exec(
-        'CREATE INDEX IF NOT EXISTS idx_collect_progress_site ON collect_progress (site_id, updated_at DESC)'
-      )
-    })
-  }
-
   function initSchema(connection: DatabaseSync): void {
     connection.exec(PRAGMAS)
     connection.exec(CREATE_SCHEMA)
-    migrateProgressMode(connection)
-    // 后加列：老库补上（新库建表时已经有了），保持迁移幂等
-    const columns = new Set(
-      (
-        connection.prepare('PRAGMA table_info(video_sources)').all() as Record<string, unknown>[]
-      ).map((row) => text(row.name))
-    )
-    if (!columns.has('detail_hash')) {
-      connection.exec("ALTER TABLE video_sources ADD COLUMN detail_hash TEXT NOT NULL DEFAULT ''")
-    }
-    if (!columns.has('note_changed_at')) {
-      connection.exec(
-        "ALTER TABLE video_sources ADD COLUMN note_changed_at TEXT NOT NULL DEFAULT ''"
-      )
-    }
-    // 人工 18+ 标记：老库没有这一列，补上（已有视频默认不是 18+）
-    const editColumns = new Set(
-      (connection.prepare('PRAGMA table_info(video_edits)').all() as Record<string, unknown>[]).map(
-        (row) => text(row.name)
-      )
-    )
-    if (!editColumns.has('adult')) {
-      connection.exec('ALTER TABLE video_edits ADD COLUMN adult INTEGER NOT NULL DEFAULT 0')
-    }
-    // 18+ 判定结果列：老库补上，值全为 0，随后由 setAdultFilters() 在后台按当前定义重建
-    const videoColumns = new Set(
-      (connection.prepare('PRAGMA table_info(videos)').all() as Record<string, unknown>[]).map(
-        (row) => text(row.name)
-      )
-    )
-    if (!videoColumns.has('adult')) {
-      connection.exec('ALTER TABLE videos ADD COLUMN adult INTEGER NOT NULL DEFAULT 0')
-    }
-    // 集数（A-07 追剧更新）：老库补上，默认 0 = 还没有详情缓存
-    if (!videoColumns.has('episode_count')) {
-      connection.exec('ALTER TABLE videos ADD COLUMN episode_count INTEGER NOT NULL DEFAULT 0')
-    }
-    // 采集进度的「被应用退出打断」标记：老库补上，已存在的行按 0 处理（不会被启动流程自动重跑）
-    const progressColumns = new Set(
-      (
-        connection.prepare('PRAGMA table_info(collect_progress)').all() as Record<string, unknown>[]
-      ).map((row) => text(row.name))
-    )
-    if (!progressColumns.has('interrupted')) {
-      connection.exec(
-        'ALTER TABLE collect_progress ADD COLUMN interrupted INTEGER NOT NULL DEFAULT 0'
-      )
-    }
-    connection.exec('PRAGMA user_version = 1')
+    runMigrations(connection, VIDEO_CACHE_MIGRATIONS, 'video-cache')
   }
 
   function ensureSite(site: { id: string; address: string; format: string }): void {
@@ -2871,6 +2797,30 @@ FROM collect_progress`)
     })
   }
 
+  /**
+   * 详情自动清理的候选行：一次查完，不逐条访问 detail_* 之外的列。
+   * `detail_cached_at <> ''` 是「文件真的写过」的标记（容量统计与索引校对也用同一口径），
+   * 清理会把 hash / accessed / cached 一起清空，所以处理过的行下一轮不会再被选中。
+   */
+  function listDetailEntries(): DetailCacheEntryRow[] {
+    const rows = database()
+      .prepare(
+        `SELECT id, site_id, source_video_id, video_id, detail_path, detail_accessed_at, detail_size
+         FROM video_sources
+         WHERE detail_cached_at <> '' AND (detail_path <> '' OR detail_hash <> '')`
+      )
+      .all() as Record<string, unknown>[]
+    return rows.map((row) => ({
+      sourceId: num(row.id),
+      siteId: text(row.site_id),
+      sourceVideoId: text(row.source_video_id),
+      videoId: num(row.video_id),
+      path: text(row.detail_path),
+      accessedAt: text(row.detail_accessed_at),
+      size: num(row.detail_size)
+    }))
+  }
+
   return {
     init: async () => {
       if (db) return
@@ -2996,6 +2946,7 @@ FROM collect_progress`)
     touchDetailAccess,
     clearDetailIndex,
     resetDetailIndex,
-    listIndexedDetailSources
+    listIndexedDetailSources,
+    listDetailEntries
   }
 }

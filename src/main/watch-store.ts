@@ -91,26 +91,6 @@ export interface WatchStore {
   count: () => number
 }
 
-const CREATE_SCHEMA = `
-CREATE TABLE IF NOT EXISTS playback_progress (
-  video_key TEXT NOT NULL,
-  video_id INTEGER NOT NULL,
-  source_id INTEGER NOT NULL,
-  line_index INTEGER NOT NULL,
-  episode_index INTEGER NOT NULL,
-  episode_name TEXT NOT NULL DEFAULT '',
-  position REAL NOT NULL DEFAULT 0,
-  duration REAL NOT NULL DEFAULT 0,
-  finished INTEGER NOT NULL DEFAULT 0,
-  updated_at TEXT NOT NULL,
-  PRIMARY KEY (video_key, source_id, line_index, episode_index)
-);
-CREATE INDEX IF NOT EXISTS idx_playback_progress_updated
-  ON playback_progress (updated_at DESC);
-CREATE INDEX IF NOT EXISTS idx_playback_progress_video
-  ON playback_progress (video_id, updated_at DESC);
-`
-
 const SELECT_COLUMNS = `
 SELECT video_key, video_id, source_id, line_index, episode_index, episode_name,
        position, duration, finished, updated_at
@@ -474,14 +454,8 @@ export function createWatchStore(
   return {
     init: async () => {
       if (db) return
-      const connection = openDatabase(file)
-      try {
-        connection.exec(CREATE_SCHEMA)
-        db = connection
-      } catch (error) {
-        db = null
-        throw error
-      }
+      // 只取连接：建表 / 建索引已由 migrations/business.ts 在启动时跑过
+      db = openDatabase(file)
     },
     close: () => {
       closeDatabase(file)
