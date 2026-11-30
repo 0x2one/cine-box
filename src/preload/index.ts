@@ -1,5 +1,14 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import { electronAPI } from '@electron-toolkit/preload'
+import type { IpcInputs, IpcOutputs } from '../shared/ipc'
+
+/** 迁移通道统一入口：入参是一个已校验对象，返回类型与主进程的 IpcOutputs 对齐 */
+function invoke<K extends keyof IpcInputs>(
+  channel: K,
+  input: IpcInputs[K]
+): Promise<IpcOutputs[K]> {
+  return ipcRenderer.invoke(channel, input) as Promise<IpcOutputs[K]>
+}
 
 /** 主进程通过 additionalArguments 传入的启动页面，同步读取，首帧就能渲染正确的页面 */
 function readStartView(): AppStartView {
@@ -22,8 +31,7 @@ const api = {
   },
   player: {
     /** 打开独立播放窗：已打开时把新的一集推过去，不另开窗口 */
-    open: (input: PlayerOpenInput): Promise<PlayerOpenResult> =>
-      ipcRenderer.invoke('player:open', input),
+    open: (input: PlayerOpenInput): Promise<PlayerOpenResult> => invoke('player:open', input),
     /** 播放页挂载时取当前载荷（窗口是复用的，可能已经切到别的集） */
     payload: (): Promise<PlayerPayload | null> => ipcRenderer.invoke('player:payload'),
     onLoad: (callback: (payload: PlayerPayload) => void): (() => void) => {
@@ -39,13 +47,19 @@ const api = {
       ipcRenderer.invoke('player:saveScreenshot', input),
     /** 打开「截图」目录（没有就先建） */
     openScreenshotFolder: (): Promise<{ ok: boolean }> =>
-      ipcRenderer.invoke('player:openScreenshotFolder')
+      ipcRenderer.invoke('player:openScreenshotFolder'),
+    /**
+     * E-06：把远程 m3u8 换成本机代理入口。只有播放窗 / 画中画窗调得动
+     * （main 按 event.sender 鉴权），失败时渲染层回退原始地址。
+     */
+    streamUrl: (url: string): Promise<PlayerStreamUrlResult> =>
+      ipcRenderer.invoke('player:streamUrl', { url })
   },
   /** 观看进度（A-01 / A-02）：播放页上报、首页「继续观看」、剧集面板标记 */
   watch: {
     /** 常规上报（invoke，带返回值）；关窗最后一下用 report（send，不等返回） */
     progress: (input: WatchProgressInput): Promise<WatchSaveResult> =>
-      ipcRenderer.invoke('watch:progress', input),
+      invoke('watch:progress', input),
     report: (input: WatchProgressInput): void => ipcRenderer.send('watch:progress', input),
     /** 最近在看（未看完）的，每个视频只留最后一集 */
     recent: (options?: { limit?: number }): Promise<WatchRecentResult> =>
@@ -75,7 +89,7 @@ const api = {
     get: (videoId: number): Promise<FavoriteGetResult> =>
       ipcRenderer.invoke('favorites:get', videoId),
     toggle: (input: { videoId: number }): Promise<FavoriteToggleResult> =>
-      ipcRenderer.invoke('favorites:toggle', input),
+      invoke('favorites:toggle', input),
     /** 按 name_key 取消收藏（缓存里已经找不到的占位条目用） */
     remove: (videoKey: string): Promise<{ ok: boolean; removed: number }> =>
       ipcRenderer.invoke('favorites:remove', videoKey),
@@ -133,7 +147,7 @@ const api = {
       ipcRenderer.invoke('settings:setAutoDownload', value),
     /** 是否显示 18+ 内容：关闭时展示端与共享页都看不到标记过的内容 */
     setAllowAdult: (value: boolean): Promise<AppSettings> =>
-      ipcRenderer.invoke('settings:setAllowAdult', value),
+      invoke('settings:setAllowAdult', { value }),
     setShowShortcut: (value: string | null): Promise<SetShortcutResult> =>
       ipcRenderer.invoke('settings:setShowShortcut', value),
     resetShowShortcut: (): Promise<SetShortcutResult> =>
@@ -152,8 +166,17 @@ const api = {
     /** 系统通知总开关 */
     setNotifications: (value: boolean): Promise<AppSettings> =>
       ipcRenderer.invoke('settings:setNotifications', value),
+    /** 仅在夜间下载（23:00–07:00）：关掉开关后排队中的任务立刻开始 */
+    setDownloadNightOnly: (value: boolean): Promise<AppSettings> =>
+      invoke('settings:setDownloadNightOnly', { value }),
+    /** 下载自动清理：开关 / 保留天数 / 总量上限；打开或调小阈值后立刻跑一轮 */
+    setDownloadCleanup: (value: DownloadCleanupPatch): Promise<AppSettings> =>
+      invoke('settings:setDownloadCleanup', value),
+    /** 详情缓存自动清理：开关 / 总量上限 / 保留天数；启用时保存后立刻跑一轮 */
+    setCacheLimits: (value: DetailCleanupPatch): Promise<AppSettings> =>
+      invoke('settings:setCacheLimits', value),
     setNetwork: (value: NetworkSettings): Promise<SetNetworkResult> =>
-      ipcRenderer.invoke('settings:setNetwork', value),
+      invoke('settings:setNetwork', value),
     testNetwork: (input: NetworkTestInput): Promise<NetworkTestResult> =>
       ipcRenderer.invoke('settings:testNetwork', input)
   },
@@ -185,13 +208,13 @@ const api = {
     openFolder: (id?: string): Promise<{ ok: boolean }> =>
       ipcRenderer.invoke('downloads:openFolder', id),
     remove: (input: { ids: string[]; deleteFiles?: boolean }): Promise<DownloadRemoveResult> =>
-      ipcRenderer.invoke('downloads:remove', input),
+      invoke('downloads:remove', input),
     clearFinished: (input?: { deleteFiles?: boolean }): Promise<DownloadRemoveResult> =>
       ipcRenderer.invoke('downloads:clearFinished', input),
     pickPath: (): Promise<{ ok: boolean; canceled?: boolean; path?: string }> =>
       ipcRenderer.invoke('downloads:pickPath'),
     setPath: (value: string): Promise<DownloadPathResult> =>
-      ipcRenderer.invoke('downloads:setPath', value),
+      invoke('downloads:setPath', { path: value }),
     setConcurrency: (value: number): Promise<AppSettings> =>
       ipcRenderer.invoke('downloads:setConcurrency', value),
     /** 单集内部的分片并发（1–6），对之后开始的缓存任务生效 */
@@ -200,23 +223,28 @@ const api = {
     /** 全局限速（KB/s，0 = 不限）：立即生效，不打断在下载的任务 */
     setSpeedLimit: (value: number): Promise<AppSettings> =>
       ipcRenderer.invoke('downloads:setSpeedLimit', value),
+    /** 下载自动清理的状态：开关、是否在跑、上次结果 */
+    cleanupStatus: (): Promise<DownloadCleanupStatus> =>
+      ipcRenderer.invoke('downloads:cleanup:status'),
+    /** 立刻按当前设置跑一轮自动清理 */
+    runCleanup: (): Promise<DownloadCleanupResult> => ipcRenderer.invoke('downloads:cleanup:run'),
     /** 播放页缓存当前集 / 多选批量：主进程按详情解析地址并入队 */
     cache: (input: DownloadCacheInput): Promise<DownloadCacheResult> =>
-      ipcRenderer.invoke('downloads:cache', input),
+      invoke('downloads:cache', input),
     /** 某部视频已缓存 / 缓存中的集（播放页状态与优先缓存用） */
     cachedEpisodes: (videoId: number): Promise<DownloadCachedEpisodesResult> =>
       ipcRenderer.invoke('downloads:cachedEpisodes', videoId),
     /** 缓存的 hls 包取本机播放地址；文件缺失 / 服务失败时 ok 为假 */
-    playbackUrl: (id: string): Promise<DownloadPlaybackResult> =>
-      ipcRenderer.invoke('downloads:playbackUrl', id),
+    playbackUrl: (id: string, mode?: 'done' | 'live'): Promise<DownloadPlaybackResult> =>
+      ipcRenderer.invoke('downloads:playbackUrl', id, mode),
     /** 取消一条等待 / 下载中 / 暂停的任务，返回时任务已停下 */
     cancel: (id: string): Promise<{ ok: boolean }> => ipcRenderer.invoke('downloads:cancel', id),
     /** 暂停下载；已下载的分片保留，继续时从断点接着下 */
     pause: (id: string): Promise<{ ok: boolean; error?: string }> =>
-      ipcRenderer.invoke('downloads:pause', id),
+      invoke('downloads:pause', { id }),
     /** 继续暂停的任务，从断点接着下 */
     resume: (id: string): Promise<{ ok: boolean; error?: string }> =>
-      ipcRenderer.invoke('downloads:resume', id),
+      invoke('downloads:resume', { id }),
     /** 用记录里保存的地址重试失败 / 已取消的任务 */
     retry: (id: string): Promise<DownloadRetryResult> => ipcRenderer.invoke('downloads:retry', id),
     /** 把已完成的缓存包导出成 MP4（只换容器，不重编码）；force 覆盖已导出的文件 */
@@ -247,14 +275,23 @@ const api = {
       return () => {
         ipcRenderer.removeListener('downloads:progress', handler)
       }
+    },
+    /** 自动清理跑完一轮（含手动）时推送结果，设置页 / 下载中心用来更新提示 */
+    onCleanup: (callback: (result: DownloadCleanupResult) => void): (() => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, result: DownloadCleanupResult): void =>
+        callback(result)
+      ipcRenderer.on('downloads:cleanup', handler)
+      return () => {
+        ipcRenderer.removeListener('downloads:cleanup', handler)
+      }
     }
   },
   sites: {
     list: (): Promise<Site[]> => ipcRenderer.invoke('sites:list'),
-    add: (input: SiteInput): Promise<AddSiteResult> => ipcRenderer.invoke('sites:add', input),
+    add: (input: SiteInput): Promise<AddSiteResult> => invoke('sites:add', input),
     update: (id: string, input: SiteInput): Promise<UpdateSiteResult> =>
-      ipcRenderer.invoke('sites:update', id, input),
-    remove: (id: string): Promise<RemoveSiteResult> => ipcRenderer.invoke('sites:remove', id),
+      invoke('sites:update', { id, input }),
+    remove: (id: string): Promise<RemoveSiteResult> => invoke('sites:remove', { id }),
     /** 在线检索自检：真实发一次 wd 请求，只解析不写缓存库 */
     testSearch: (input: { siteId: string; keyword: string }): Promise<SiteSearchTestResult> =>
       ipcRenderer.invoke('sites:search:test', input),
@@ -272,22 +309,20 @@ const api = {
     list: (options?: { includeAdult?: boolean }): Promise<VideoCategory[]> =>
       ipcRenderer.invoke('categories:list', options),
     create: (input: VideoCategoryInput): Promise<VideoCategoryResult> =>
-      ipcRenderer.invoke('categories:create', input),
+      invoke('categories:create', input),
     update: (id: string, input: VideoCategoryInput): Promise<VideoCategoryResult> =>
-      ipcRenderer.invoke('categories:update', id, input),
+      invoke('categories:update', { id, input }),
     setVisible: (id: string, visible: boolean): Promise<VideoCategoryResult> =>
-      ipcRenderer.invoke('categories:setVisible', id, visible),
+      invoke('categories:setVisible', { id, visible }),
     /** 切换 18+ 标记：父分类打开后整棵子树都按 18+ 处理 */
     setAdult: (id: string, adult: boolean): Promise<VideoCategoryResult> =>
-      ipcRenderer.invoke('categories:setAdult', id, adult),
+      invoke('categories:setAdult', { id, adult }),
     move: (
       id: string,
       targetId: string | null,
       placement: CategoryPlacement
-    ): Promise<VideoCategoryResult> =>
-      ipcRenderer.invoke('categories:move', id, targetId, placement),
-    remove: (id: string): Promise<VideoCategoryResult> =>
-      ipcRenderer.invoke('categories:remove', id)
+    ): Promise<VideoCategoryResult> => invoke('categories:move', { id, targetId, placement }),
+    remove: (id: string): Promise<VideoCategoryResult> => invoke('categories:remove', { id })
   },
   bindings: {
     forSite: (siteId: string): Promise<SiteCategoryBinding[]> =>
@@ -296,9 +331,8 @@ const api = {
       ipcRenderer.invoke('bindings:forCategory', categoryId),
     counts: (): Promise<Record<string, number>> => ipcRenderer.invoke('bindings:counts'),
     bind: (items: BindingTarget[], categoryId: string): Promise<BindingResult> =>
-      ipcRenderer.invoke('bindings:bind', items, categoryId),
-    unbind: (items: BindingTarget[]): Promise<BindingResult> =>
-      ipcRenderer.invoke('bindings:unbind', items)
+      invoke('bindings:bind', { items, categoryId }),
+    unbind: (items: BindingTarget[]): Promise<BindingResult> => invoke('bindings:unbind', { items })
   },
   backup: {
     list: (): Promise<BackupListResult> => ipcRenderer.invoke('backup:list'),
@@ -308,7 +342,7 @@ const api = {
     openFolder: (): Promise<boolean> => ipcRenderer.invoke('backup:openFolder'),
     pick: (): Promise<BackupPickResult> => ipcRenderer.invoke('backup:pick'),
     restore: (source: RestoreSource): Promise<BackupRestoreResult> =>
-      ipcRenderer.invoke('backup:restore', source)
+      invoke('backup:restore', source)
   },
   home: {
     /** 推荐页传 { view: 'display' }（默认），控制台「推荐」页不传，要完整数据 */
@@ -368,7 +402,7 @@ const api = {
     count: (query: VideoListQuery): Promise<VideoCountResult> =>
       ipcRenderer.invoke('videos:count', query),
     update: (videoId: number, patch: VideoUpdateInput): Promise<VideoUpdateResult> =>
-      ipcRenderer.invoke('videos:update', videoId, patch),
+      invoke('videos:update', { videoId, patch }),
     detail: (
       videoId: number,
       options?: { autoFetch?: boolean; includeAdult?: boolean }
@@ -393,6 +427,19 @@ const api = {
     clearOrphans: (): Promise<VideoOrphanPurgeResult> => ipcRenderer.invoke('videos:orphans:clear'),
     clearDetails: (options?: { siteId?: string }): Promise<DetailClearResult> =>
       ipcRenderer.invoke('videos:details:clear', options),
+    /** 详情缓存自动清理的状态：开关、是否在跑、上次结果 */
+    detailCleanupStatus: (): Promise<DetailCleanupStatus> =>
+      ipcRenderer.invoke('videos:detail:cleanup:status'),
+    /** 立刻按当前设置清理一轮详情缓存 */
+    runDetailCleanup: (): Promise<DetailCleanupResult> =>
+      ipcRenderer.invoke('videos:detail:cleanup:run'),
+    /** 后台清理完成时推送结果（容量页 / 设置页刷新状态） */
+    onDetailCleanup: (callback: (result: DetailCleanupResult) => void): (() => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, result: DetailCleanupResult): void =>
+        callback(result)
+      ipcRenderer.on('videos:detail:cleanup', handler)
+      return () => ipcRenderer.removeListener('videos:detail:cleanup', handler)
+    },
     /** 按选定来源批量重写 videos.pic */
     cleanPics: (input?: { siteId?: string }): Promise<PicCleanResult> =>
       ipcRenderer.invoke('videos:pics:clean', input),

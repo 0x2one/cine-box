@@ -105,7 +105,7 @@ export function registerVideoTools(server: McpServer, invoke: McpInvoke): void {
     (args) =>
       runTool(() => {
         const { videoId, ...patch } = args
-        return callTool(invoke, MCP_CHANNELS.videosUpdate, videoId, patch)
+        return callTool(invoke, MCP_CHANNELS.videosUpdate, { videoId, patch })
       })
   )
 
@@ -122,7 +122,10 @@ export function registerVideoTools(server: McpServer, invoke: McpInvoke): void {
     },
     (args) =>
       runTool(() =>
-        callTool(invoke, MCP_CHANNELS.videosUpdate, args.videoId, { hidden: args.hidden })
+        callTool(invoke, MCP_CHANNELS.videosUpdate, {
+          videoId: args.videoId,
+          patch: { hidden: args.hidden }
+        })
       )
   )
 
@@ -139,7 +142,10 @@ export function registerVideoTools(server: McpServer, invoke: McpInvoke): void {
     },
     (args) =>
       runTool(() =>
-        callTool(invoke, MCP_CHANNELS.videosUpdate, args.videoId, { adult: args.adult })
+        callTool(invoke, MCP_CHANNELS.videosUpdate, {
+          videoId: args.videoId,
+          patch: { adult: args.adult }
+        })
       )
   )
 

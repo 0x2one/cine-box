@@ -123,11 +123,9 @@ export function registerNetworkContentTools(server: McpServer, invoke: McpInvoke
     },
     (args) =>
       runTool(async () => {
-        const settings = await callTool<AppSettings>(
-          invoke,
-          MCP_CHANNELS.settingsSetAllowAdult,
-          args.enabled
-        )
+        const settings = await callTool<AppSettings>(invoke, MCP_CHANNELS.settingsSetAllowAdult, {
+          value: args.enabled
+        })
         return { allowAdult: settings.allowAdult }
       })
   )

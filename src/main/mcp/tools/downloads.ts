@@ -67,11 +67,9 @@ export function registerDownloadTools(server: McpServer, invoke: McpInvoke): voi
     },
     (args) =>
       runTool(async () => {
-        const result = await callTool<DownloadPathResult>(
-          invoke,
-          MCP_CHANNELS.downloadsSetPath,
-          args.path
-        )
+        const result = await callTool<DownloadPathResult>(invoke, MCP_CHANNELS.downloadsSetPath, {
+          path: args.path
+        })
         return { ok: result.ok, downloadPath: result.settings.downloadPath }
       })
   )

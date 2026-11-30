@@ -89,7 +89,7 @@ export function registerSiteTools(server: McpServer, invoke: McpInvoke): void {
           disabled: args.disabled ?? current.disabled,
           adult: args.adult ?? current.adult
         }
-        return callTool(invoke, MCP_CHANNELS.sitesUpdate, args.id, input)
+        return callTool(invoke, MCP_CHANNELS.sitesUpdate, { id: args.id, input })
       })
   )
 

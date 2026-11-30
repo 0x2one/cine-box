@@ -118,7 +118,7 @@ export function registerCategoryTools(server: McpServer, invoke: McpInvoke): voi
           ...(args.parentId !== undefined ? { parentId: args.parentId } : {}),
           ...(args.adult !== undefined ? { adult: args.adult } : {})
         }
-        return callTool(invoke, MCP_CHANNELS.categoriesUpdate, args.id, input)
+        return callTool(invoke, MCP_CHANNELS.categoriesUpdate, { id: args.id, input })
       })
   )
 
@@ -137,13 +137,11 @@ export function registerCategoryTools(server: McpServer, invoke: McpInvoke): voi
     },
     (args) =>
       runTool(() =>
-        callTool(
-          invoke,
-          MCP_CHANNELS.categoriesMove,
-          args.id,
-          args.targetId ?? null,
-          args.placement as CategoryPlacement
-        )
+        callTool(invoke, MCP_CHANNELS.categoriesMove, {
+          id: args.id,
+          targetId: args.targetId ?? null,
+          placement: args.placement as CategoryPlacement
+        })
       )
   )
 
@@ -158,7 +156,10 @@ export function registerCategoryTools(server: McpServer, invoke: McpInvoke): voi
       }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true }
     },
-    (args) => runTool(() => callTool(invoke, MCP_CHANNELS.categoriesSetAdult, args.id, args.adult))
+    (args) =>
+      runTool(() =>
+        callTool(invoke, MCP_CHANNELS.categoriesSetAdult, { id: args.id, adult: args.adult })
+      )
   )
 
   server.registerTool(
@@ -173,7 +174,12 @@ export function registerCategoryTools(server: McpServer, invoke: McpInvoke): voi
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true }
     },
     (args) =>
-      runTool(() => callTool(invoke, MCP_CHANNELS.categoriesSetVisible, args.id, args.visible))
+      runTool(() =>
+        callTool(invoke, MCP_CHANNELS.categoriesSetVisible, {
+          id: args.id,
+          visible: args.visible
+        })
+      )
   )
 
   server.registerTool(
@@ -223,7 +229,10 @@ export function registerCategoryTools(server: McpServer, invoke: McpInvoke): voi
     },
     (args) =>
       runTool(() =>
-        callTool(invoke, MCP_CHANNELS.bindingsBind, args.items as BindingTarget[], args.categoryId)
+        callTool(invoke, MCP_CHANNELS.bindingsBind, {
+          items: args.items as BindingTarget[],
+          categoryId: args.categoryId
+        })
       )
   )
 
@@ -238,6 +247,8 @@ export function registerCategoryTools(server: McpServer, invoke: McpInvoke): voi
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true }
     },
     (args) =>
-      runTool(() => callTool(invoke, MCP_CHANNELS.bindingsUnbind, args.items as BindingTarget[]))
+      runTool(() =>
+        callTool(invoke, MCP_CHANNELS.bindingsUnbind, { items: args.items as BindingTarget[] })
+      )
   )
 }
