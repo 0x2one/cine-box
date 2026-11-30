@@ -1,6 +1,7 @@
 import { BrowserWindow, ipcMain, screen, shell } from 'electron'
 import { join } from 'path'
 import { is } from '@electron-toolkit/utils'
+import { playerWebSecurity } from './player-web-security'
 
 /** 渲染层点某一集时传给播放窗的信息：详情由播放页自己按 videoId 取 */
 export interface PlayerOpenInput {
@@ -79,14 +80,25 @@ export function createPlayerWindowManager(options: {
     episodeIndex?: number
     episodeName?: string
   } | null
+  /**
+   * 新载荷就位后回调：主进程据此记住「最近播放」的视频，
+   * 详情缓存自动清理在 30 分钟内不会删它们。
+   */
+  onOpen?: (payload: PlayerPayload) => void
 }): {
   open: (input: PlayerOpenInput) => PlayerOpenResult
   /** 当前载荷的 token：观看进度上报靠它丢弃过期会话 */
   token: () => number
+  /** 当前正在播的本机缓存记录 id（不是本机缓存播放时为 null）：自动清理不能删它 */
+  currentDownloadId: () => string | null
+  /** 当前正在播的库内视频 id（本机文件播放 / 窗口已关闭时为 null）：详情清理不能删它 */
+  currentVideoId: () => number | null
   /** 画中画关闭：把位置交回播放页，由它 seek 后继续播 */
   notifyPipClosed: (position: number) => void
   /** 「回到播放器」：把播放窗拉到前面 */
   focus: () => void
+  /** 播放窗的 webContents id（窗口没开时为 null）：`player:streamUrl` 按 sender 鉴权 */
+  webContentsId: () => number | null
 } {
   let playerWindow: BrowserWindow | null = null
   let payload: PlayerPayload | null = null
@@ -123,11 +135,14 @@ export function createPlayerWindowManager(options: {
       backgroundColor: PLAYER_BG,
       webPreferences: {
         preload: options.preload,
+        // 共享 preload 的顶层 require('@electron-toolkit/preload') 是 electron-vite 的运行时依赖，
+        // 沙箱 preload 只能 require 极少数模块，开 sandbox 会在加载阶段直接报
+        // 「module not found: @electron-toolkit/preload」（E-06 已验证），所以保持 sandbox: false。
         sandbox: false,
-        // 播放源都在第三方 CDN 上，m3u8 / 分片未必带 CORS 头。播放窗只加载本地页面，
-        // 脚本仍受 CSP 的 script-src 'self' 限制（拿不到远程 HTML / JS），
-        // 这里放开同源策略只是为了 hls.js 能拉到流。
-        webSecurity: false,
+        // 恢复同源策略（E-06）：第三方 CDN 的 m3u8 / 分片 / 密钥先由主进程的 stream-proxy
+        // 改写成 127.0.0.1 上的本机地址，hls.js 不再需要跨域直连；脚本仍受 CSP 的
+        // script-src 'self' 限制，拿不到远程 HTML / JS。
+        webSecurity: playerWebSecurity(),
         // 点开播放窗就是一次明确的播放动作，不用再让用户点一下播放按钮
         autoplayPolicy: 'no-user-gesture-required'
       }
@@ -248,6 +263,12 @@ export function createPlayerWindowManager(options: {
           token: ++token
         }
 
+    try {
+      options.onOpen?.(payload)
+    } catch {
+      // 记住「最近播放」失败不影响播放
+    }
+
     if (!playerWindow || playerWindow.isDestroyed()) {
       // 窗口创建后由播放页主动取 payload，这里不用等 load 完再发
       playerWindow = create()
@@ -261,19 +282,6 @@ export function createPlayerWindowManager(options: {
     return { ok: true }
   }
 
-  ipcMain.handle('player:open', (_event, input: PlayerOpenInput) => {
-    if (!input || typeof input !== 'object') return { ok: false, error: 'INVALID_INPUT' }
-    // 白名单式转交：渲染层不能借 player:open 播任意本地文件（本机文件只走 downloads:play）
-    return open({
-      videoId: input.videoId,
-      sourceId: input.sourceId,
-      lineIndex: input.lineIndex,
-      episodeIndex: input.episodeIndex,
-      title: input.title,
-      episodeName: input.episodeName,
-      startTime: input.startTime
-    })
-  })
   // 播放页挂载时取当前载荷：窗口是复用的，可能已经被推到第 N 集
   ipcMain.handle('player:payload', () => payload)
 
@@ -296,6 +304,9 @@ export function createPlayerWindowManager(options: {
   return {
     open,
     token: () => token,
+    currentDownloadId: () => payload?.downloadId ?? null,
+    currentVideoId: () =>
+      playerWindow && !playerWindow.isDestroyed() ? (payload?.videoId ?? null) : null,
     /** 画中画关闭：把位置交回播放页，由它 seek 后继续播 */
     notifyPipClosed: (position: number) => {
       if (!playerWindow || playerWindow.isDestroyed()) return
@@ -307,6 +318,9 @@ export function createPlayerWindowManager(options: {
       if (playerWindow.isMinimized()) playerWindow.restore()
       playerWindow.show()
       playerWindow.focus()
-    }
+    },
+    /** `player:streamUrl` 只允许播放窗 / 画中画窗调用，其它 renderer 一律 FORBIDDEN */
+    webContentsId: () =>
+      playerWindow && !playerWindow.isDestroyed() ? playerWindow.webContents.id : null
   }
 }

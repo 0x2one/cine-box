@@ -65,6 +65,14 @@ function compareAddress(left: LanAddress, right: LanAddress): number {
 }
 
 /**
+ * 网卡过滤 / 排序（纯函数）：真实无线 / 有线网卡在前，虚拟网卡与回环在后，
+ * 同档里家用网段优先。抽出来单独验证，`listLanAddresses` 直接调用它。
+ */
+export function sortLanAddresses(addresses: LanAddress[]): LanAddress[] {
+  return addresses.slice().sort(compareAddress)
+}
+
+/**
  * 当前机器的 IPv4 地址：不暴露 IPv6（手机输地址太麻烦，服务也只监听 IPv4）。
  * 没有局域网地址时仍会返回回环地址，方便在本机浏览器里验证。
  */
@@ -84,11 +92,11 @@ export function listLanAddresses(): LanAddress[] {
   } catch {
     // 拿不到网卡列表时至少还有回环地址
   }
-  addresses.sort(compareAddress)
+  const sorted = sortLanAddresses(addresses)
   if (!seen.has('127.0.0.1')) {
-    addresses.push({ name: '本机', address: '127.0.0.1', loopback: true })
+    sorted.push({ name: '本机', address: '127.0.0.1', loopback: true })
   }
-  return addresses
+  return sorted
 }
 
 export function isValidLanHost(host: string): boolean {

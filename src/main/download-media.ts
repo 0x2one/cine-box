@@ -74,7 +74,11 @@ export function serveDownloadFile(file: string, request: Request): Response {
           'Content-Length': String(end - start + 1),
           'Content-Range': `bytes ${start}-${end}/${size}`,
           'Accept-Ranges': 'bytes',
-          'Cache-Control': 'no-store'
+          'Cache-Control': 'no-store',
+          // 播放窗恢复 webSecurity 后，<video crossorigin="anonymous"> 截图需要 CORS；
+          // 协议只放行下载记录里登记过的文件，放开到任意来源也不会变成任意文件读取器
+          'Access-Control-Allow-Origin': '*',
+          'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges'
         }
       })
     }
@@ -86,7 +90,9 @@ export function serveDownloadFile(file: string, request: Request): Response {
       'Content-Type': type,
       'Content-Length': String(size),
       'Accept-Ranges': 'bytes',
-      'Cache-Control': 'no-store'
+      'Cache-Control': 'no-store',
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges'
     }
   })
 }
