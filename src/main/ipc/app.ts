@@ -116,6 +116,11 @@ export function registerApp(ctx: IpcContext): void {
     ctx.appSettingsStore.setAutoResume(Boolean(value))
   )
 
+  // 下载中心播放时打开带详情的播放页：只改设置，下一次点「播放」生效
+  handleIpc('settings:setDownloadPlayWithDetail', (_event, value: boolean) =>
+    ctx.appSettingsStore.setDownloadPlayWithDetail(Boolean(value))
+  )
+
   // 系统通知总开关：关掉后下载完成 / 追剧更新 / 采集失败都不再弹
   handleIpc('settings:setNotifications', (_event, value: boolean) =>
     ctx.appSettingsStore.setNotifications(Boolean(value))

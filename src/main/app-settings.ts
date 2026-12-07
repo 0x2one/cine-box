@@ -228,6 +228,11 @@ export interface AppSettings {
    * 普通卡片一律从头播，避免用户想重看却被跳到中间。
    */
   autoResume: boolean
+  /**
+   * 下载中心点「播放」时打开带详情的完整播放页（简介 / 剧集面板），播放页会优先播这一集的本机缓存。
+   * 默认关：仍然只打开播放本机缓存包的最小播放页，不取详情、没有剧集面板。
+   */
+  downloadPlayWithDetail: boolean
   /** 系统通知总开关（下载完成 / 追剧更新 / 采集失败），默认开 */
   notifications: boolean
 }
@@ -257,6 +262,7 @@ interface StoreFile {
   network?: Partial<NetworkSettings>
   mcp?: Partial<McpSettings>
   autoResume?: boolean
+  downloadPlayWithDetail?: boolean
   notifications?: boolean
 }
 
@@ -286,6 +292,8 @@ const DEFAULTS: AppSettings = {
   network: { ...DEFAULT_NETWORK_SETTINGS },
   mcp: { ...DEFAULT_MCP_SETTINGS },
   autoResume: false,
+  // 默认关：下载中心播放本机缓存包时只开最小播放页，不取详情 / 不开剧集面板
+  downloadPlayWithDetail: false,
   notifications: true
 }
 
@@ -323,6 +331,8 @@ export interface AppSettingsStore {
   setMcp: (value: unknown) => AppSettings
   /** 打开视频时自动续播（普通卡片入口）；立即生效 */
   setAutoResume: (value: boolean) => AppSettings
+  /** 下载中心播放时打开带详情的播放页（默认关）；下一次点「播放」生效 */
+  setDownloadPlayWithDetail: (value: boolean) => AppSettings
   /** 系统通知总开关；立即生效 */
   setNotifications: (value: boolean) => AppSettings
 }
@@ -400,6 +410,7 @@ export function createAppSettingsStore(): AppSettingsStore {
         network: normalizeNetworkSettings(data?.network),
         mcp: normalizeMcpSettings(data?.mcp),
         autoResume: data?.autoResume === true,
+        downloadPlayWithDetail: data?.downloadPlayWithDetail === true,
         notifications: typeof data?.notifications === 'boolean' ? data.notifications : true
       }
     } catch {
@@ -438,6 +449,7 @@ export function createAppSettingsStore(): AppSettingsStore {
       network: settings.network,
       mcp: settings.mcp,
       autoResume: settings.autoResume,
+      downloadPlayWithDetail: settings.downloadPlayWithDetail,
       notifications: settings.notifications
     }
     try {
@@ -587,6 +599,11 @@ export function createAppSettingsStore(): AppSettingsStore {
     },
     setAutoResume: (value: boolean) => {
       settings = { ...settings, autoResume: Boolean(value) }
+      persist()
+      return snapshot()
+    },
+    setDownloadPlayWithDetail: (value: boolean) => {
+      settings = { ...settings, downloadPlayWithDetail: Boolean(value) }
       persist()
       return snapshot()
     },

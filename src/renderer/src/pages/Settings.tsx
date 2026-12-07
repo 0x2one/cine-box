@@ -139,7 +139,13 @@ function ToggleRow({
   title,
   description
 }: {
-  field: 'openAtLogin' | 'closeToTray' | 'autoDownload' | 'autoResume' | 'notifications'
+  field:
+    | 'openAtLogin'
+    | 'closeToTray'
+    | 'autoDownload'
+    | 'autoResume'
+    | 'downloadPlayWithDetail'
+    | 'notifications'
   title: string
   description: string
 }): React.JSX.Element {
@@ -169,7 +175,9 @@ function ToggleRow({
             ? window.api.settings.setAutoDownload(value)
             : field === 'autoResume'
               ? window.api.settings.setAutoResume(value)
-              : window.api.settings.setNotifications(value)
+              : field === 'downloadPlayWithDetail'
+                ? window.api.settings.setDownloadPlayWithDetail(value)
+                : window.api.settings.setNotifications(value)
     void request.then((settings) => setChecked(settings[field]))
   }
 
@@ -391,9 +399,10 @@ function PreferencesPanel(): React.JSX.Element {
 /* ── 播放 ── */
 
 /**
- * 播放偏好（A-03）：目前只有「打开视频时自动续播」。
- * 默认关：普通卡片一律从头播，只有「继续观看」入口与播放页自己的「继续播放」会带进度；
+ * 播放偏好（A-03）：「打开视频时自动续播」与「下载中心播放时打开带详情的播放页」。
+ * 续播默认关：普通卡片一律从头播，只有「继续观看」入口与播放页自己的「继续播放」会带进度；
  * 打开后普通卡片也会接着上次的位置。改动在下一次打开视频时生效，不用重启。
+ * 下载中心的详情页默认也关：仍然只播本机缓存包的最小播放页（不取详情、没有剧集面板）。
  */
 function PlaybackPanel(): React.JSX.Element {
   return (
@@ -403,8 +412,13 @@ function PlaybackPanel(): React.JSX.Element {
         title="打开视频时自动续播"
         description="从推荐 / 找片看 / 搜索的卡片打开视频时，如果有观看历史就接着上次的位置播；关闭时只有「继续观看」入口续播"
       />
+      <ToggleRow
+        field="downloadPlayWithDetail"
+        title="下载中心播放时打开带详情的播放页"
+        description="在下载中心点「播放」时打开完整播放页，可以看简介与剧集面板，播放的仍是本机缓存；关闭时只打开播放本机缓存包的最小播放页"
+      />
       <div className="settings-note">
-        「继续观看」入口始终续播，不受这个开关影响；在播放页点「从头播放」会把进度清零。
+        「继续观看」入口始终续播，不受这个开关影响；在播放页点「从头播放」会把进度清零。下载中心的切换下一次点「播放」生效，边下边看与旧的单文件记录始终用最小播放页。
       </div>
     </SettingsCard>
   )

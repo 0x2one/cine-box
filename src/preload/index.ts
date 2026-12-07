@@ -163,6 +163,9 @@ const api = {
     /** 打开视频时自动续播（普通卡片入口），下一次打开视频生效 */
     setAutoResume: (value: boolean): Promise<AppSettings> =>
       ipcRenderer.invoke('settings:setAutoResume', value),
+    /** 下载中心播放时打开带详情的播放页，下一次点「播放」生效 */
+    setDownloadPlayWithDetail: (value: boolean): Promise<AppSettings> =>
+      ipcRenderer.invoke('settings:setDownloadPlayWithDetail', value),
     /** 系统通知总开关 */
     setNotifications: (value: boolean): Promise<AppSettings> =>
       ipcRenderer.invoke('settings:setNotifications', value),

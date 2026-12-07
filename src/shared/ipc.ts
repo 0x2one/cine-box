@@ -232,6 +232,11 @@ export interface AppSettings {
   mcp: McpSettings
   /** 打开视频时自动续播（普通卡片入口）；默认关 */
   autoResume: boolean
+  /**
+   * 下载中心点「播放」时打开带详情的完整播放页（简介 / 剧集面板），
+   * 播放页会优先播这一集的本机缓存；默认关，仍是只播本机缓存包的最小播放页。
+   */
+  downloadPlayWithDetail: boolean
   /** 系统通知总开关；默认开 */
   notifications: boolean
 }

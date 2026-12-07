@@ -2,6 +2,7 @@ import { dialog, shell } from 'electron'
 import { existsSync, mkdirSync, unlinkSync } from 'fs'
 import { isAbsolute, join } from 'path'
 import { downloadMediaUrl } from '../download-media'
+import { resolveDownloadDetailTarget } from '../download-play-detail'
 import type { DownloadRecord, DownloadStatus } from '../download-store'
 import { readDownloadUsage } from '../download-usage'
 import { PARTIAL_PLAYLIST_NAME } from '../hls-playlist'
@@ -179,6 +180,27 @@ export function registerDownloads(ctx: IpcContext): void {
     if (!live && !existsSync(record.path)) return { ok: false, error: 'FILE_MISSING' }
     // 自动清理期间不能删正在播的这条记录
     markDownloadPlayed(record.id)
+    /**
+     * 设置 › 播放里的「下载中心播放时打开带详情的播放页」：走库内视频的完整播放页。
+     * 播放页会按「优先缓存」自己选中这一集的离线缓存，播的仍是本机文件，
+     * 只是额外能看简介 / 剧集面板 / 投屏之类的入口。
+     * 定位不完整（老的单文件记录）、视频已被清出缓存库、边下边看都留在最小播放页。
+     */
+    const detailTarget = resolveDownloadDetailTarget({
+      record,
+      enabled: ctx.appSettingsStore.get().downloadPlayWithDetail,
+      live,
+      videoAvailable:
+        typeof record.videoId === 'number' &&
+        ctx.videoStore.getVideoIdentity(record.videoId) !== null
+    })
+    if (detailTarget) {
+      return ctx.playerWindows.open({
+        ...detailTarget,
+        title: record.title,
+        episodeName: record.episodeName
+      })
+    }
     if (hlsPlayable) {
       // 缓存包走本机 http 服务，播放页按 HLS 播
       const url = live
