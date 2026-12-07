@@ -2,6 +2,7 @@ import { BrowserWindow, ipcMain, screen, shell } from 'electron'
 import { join } from 'path'
 import { is } from '@electron-toolkit/utils'
 import { playerWebSecurity } from './player-web-security'
+import { resolveResumeStart } from './player-resume'
 
 /** 渲染层点某一集时传给播放窗的信息：详情由播放页自己按 videoId 取 */
 export interface PlayerOpenInput {
@@ -230,7 +231,8 @@ export function createPlayerWindowManager(options: {
       return Number.isFinite(seconds) && seconds > 0 ? seconds : undefined
     }
 
-    // 续播：普通入口不带 startTime，由「打开视频时自动续播」开关决定（resumeFor 内部判设置）
+    // 续播：普通入口不带 startTime，由「打开视频时自动续播」开关决定（resumeFor 内部判设置）。
+    // 载荷显式指定了某一集（下载中心「带详情的播放页」）时，只有进度正好是同一集才用它的位置。
     let resume: ReturnType<NonNullable<typeof options.resumeFor>> = null
     if (!isLocal && toSeconds(input?.startTime) === undefined) {
       try {
@@ -240,7 +242,16 @@ export function createPlayerWindowManager(options: {
       }
     }
 
-    const startTime = toSeconds(input?.startTime) ?? resume?.startTime
+    const startTime =
+      toSeconds(input?.startTime) ??
+      resolveResumeStart(
+        {
+          sourceId: toIndex(input?.sourceId),
+          lineIndex: toIndex(input?.lineIndex),
+          episodeIndex: toIndex(input?.episodeIndex)
+        },
+        resume
+      )
     payload = isLocal
       ? {
           fileUrl,
