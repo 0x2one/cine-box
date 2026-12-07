@@ -20,6 +20,8 @@ pnpm build:win   # also build:mac / build:linux → dist/
 
 The verification gate is `pnpm lint && pnpm test && pnpm build` (CI does lint, test, then build, on Node 22 / pnpm 12.15.0). Tests live in `src/main/__tests__/*.test.ts` and run in plain Node — they must not load Electron, touch the DOM, hit the network, or read/write real user data; `vitest.config.ts` collects `src/**/*.test.ts` and excludes `out/` / `dist/`. New pure logic must ship with tests: when a module imports electron / fs / net (or a renderer module touches `window` / `localStorage`), move the pure part into a side-effect-free module (e.g. `src/main/backup-parse.ts`, `src/main/hls-playlist.ts`, `src/renderer/src/player/player-episodes.ts`) and test that, keeping the original exports and behavior unchanged.
 
+终端本身跑在 Electron 里时（本仓库的 DSH 终端、部分 IDE 插件终端）会带上 `ELECTRON_RUN_AS_NODE=1`：electron-vite 把它原样传给 electron，`pnpm dev` / `pnpm start` 会退化成纯 Node 启动 out/main/index.js，报 `Cannot read properties of undefined (reading 'isPackaged')`（`electron.app` 不存在）。`electron.vite.config.ts` 在加载配置时删掉这个变量（和 `e2e/launch-app.ts` 同一处理），所以两个命令可以在同一个终端里直接跑，不用手动清环境变量。
+
 ## Layout
 
 - `src/main` — main process: window, tray, global shortcut, settings, site store, updater; entry `src/main/index.ts`.
